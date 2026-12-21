@@ -157,12 +157,39 @@ export interface PingoReminder {
   createdAt: number
 }
 
+export interface PingoCustomMcpTool {
+  name: string
+  description: string
+  inputSchema: Record<string, unknown>
+}
+
+export interface PingoCustomMcpServer {
+  id: string
+  name: string
+  transport: 'stdio' | 'http'
+  command: string
+  args: string[]
+  envKeys: string[]
+  url: string
+  authHeader: string
+  authScheme: string
+  hasAuthSecret: boolean
+  enabled: boolean
+  allowedTools: string[]
+  confirmTools: string[]
+  discoveredTools: PingoCustomMcpTool[]
+  status: 'disconnected' | 'connected' | 'error'
+  lastError: string | null
+  logs: string[]
+}
+
 export interface PingoMcpState {
   tools: PingoMcpToolState[]
   audit: PingoAuditEntry[]
   hasAuthorizedFsRoot: boolean
   networkEnabled: boolean
   defaultCity: string
+  customServers: PingoCustomMcpServer[]
   reminders: PingoReminder[]
 }
 
@@ -251,6 +278,20 @@ declare global {
         setNetworkEnabled(enabled: boolean): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
         setDefaultCity(city: string): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
         cancelReminder(id: string): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
+        addServer(input: Record<string, unknown>): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
+        removeServer(serverId: string): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
+        setServerEnabled(serverId: string, enabled: boolean): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
+        discoverServer(serverId: string): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
+        restartServer(serverId: string): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
+        setServerToolAllowed(
+          serverId: string,
+          toolName: string,
+          allowed: boolean,
+        ): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
+        importServersJson(
+          rawJson: string,
+        ): Promise<{ ok: boolean; imported?: string[]; warnings?: string[]; error?: string; state?: PingoMcpState }>
+        exportServersJson(): Promise<{ ok: boolean; json: string }>
         onReminderFired(listener: (reminder: PingoReminder) => void): () => void
       }
     }

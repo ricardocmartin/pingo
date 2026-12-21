@@ -106,10 +106,21 @@ const mcpState = ref<PingoMcpState>({
   hasAuthorizedFsRoot: false,
   networkEnabled: false,
   defaultCity: '',
+  customServers: [],
   reminders: [],
 })
 const defaultCityDraft = ref('')
 const toolsFeedback = ref('')
+const toolsError = ref('')
+const newServerName = ref('')
+const newServerTransport = ref<'stdio' | 'http'>('stdio')
+const newServerCommand = ref('')
+const newServerArgs = ref('')
+const newServerUrl = ref('')
+const newServerToken = ref('')
+const showImportExport = ref(false)
+const importExportJson = ref('')
+const discoveringServerId = ref<string | null>(null)
 
 const history = ref<HTMLElement>()
 const composer = ref<HTMLInputElement>()
@@ -285,6 +296,7 @@ async function toggleNetworkOptIn(enabled: boolean) {
 async function saveDefaultCity() {
   if (!window.pingo?.mcp) return
   toolsFeedback.value = ''
+  toolsError.value = ''
   const res = await window.pingo.mcp.setDefaultCity(defaultCityDraft.value)
   if (res.ok && res.state) {
     mcpState.value = res.state
@@ -292,6 +304,122 @@ async function saveDefaultCity() {
     toolsFeedback.value = res.state.defaultCity
       ? `Cidade padrão salva: ${res.state.defaultCity}.`
       : 'Cidade padrão removida.'
+  }
+}
+
+async function addCustomMcpServer() {
+  if (!window.pingo?.mcp) return
+  toolsFeedback.value = ''
+  toolsError.value = ''
+  const payload =
+    newServerTransport.value === 'stdio'
+      ? {
+          name: newServerName.value,
+          transport: 'stdio',
+          command: newServerCommand.value,
+          args: newServerArgs.value
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean),
+        }
+      : {
+          name: newServerName.value,
+          transport: 'http',
+          url: newServerUrl.value,
+          authToken: newServerToken.value,
+        }
+  const res = await window.pingo.mcp.addServer(payload)
+  if (res.state) mcpState.value = res.state
+  if (!res.ok) {
+    toolsError.value = res.error || 'Não consegui cadastrar o servidor MCP.'
+    return
+  }
+  newServerName.value = ''
+  newServerCommand.value = ''
+  newServerArgs.value = ''
+  newServerUrl.value = ''
+  newServerToken.value = ''
+  toolsFeedback.value = 'Servidor cadastrado (desativado por padrão). Ative e teste a conexão.'
+}
+
+async function toggleCustomServer(serverId: string, enabled: boolean) {
+  if (!window.pingo?.mcp) return
+  toolsFeedback.value = ''
+  toolsError.value = ''
+  const res = await window.pingo.mcp.setServerEnabled(serverId, enabled)
+  if (res.state) mcpState.value = res.state
+  if (!res.ok) toolsError.value = res.error || 'Erro ao alterar estado do servidor.'
+}
+
+async function discoverCustomServerTools(serverId: string) {
+  if (!window.pingo?.mcp || discoveringServerId.value) return
+  discoveringServerId.value = serverId
+  toolsFeedback.value = ''
+  toolsError.value = ''
+  try {
+    const res = await window.pingo.mcp.discoverServer(serverId)
+    if (res.state) mcpState.value = res.state
+    if (!res.ok) {
+      toolsError.value = res.error || 'Falha ao conectar/descobrir ferramentas.'
+    } else {
+      toolsFeedback.value = 'Conexão OK e ferramentas atualizadas.'
+    }
+  } finally {
+    discoveringServerId.value = null
+  }
+}
+
+async function restartCustomServer(serverId: string) {
+  if (!window.pingo?.mcp || discoveringServerId.value) return
+  discoveringServerId.value = serverId
+  toolsFeedback.value = ''
+  toolsError.value = ''
+  try {
+    const res = await window.pingo.mcp.restartServer(serverId)
+    if (res.state) mcpState.value = res.state
+    if (!res.ok) toolsError.value = res.error || 'Falha ao reiniciar servidor.'
+    else toolsFeedback.value = 'Servidor reiniciado.'
+  } finally {
+    discoveringServerId.value = null
+  }
+}
+
+async function removeCustomServer(serverId: string) {
+  if (!window.pingo?.mcp) return
+  toolsFeedback.value = ''
+  toolsError.value = ''
+  const res = await window.pingo.mcp.removeServer(serverId)
+  if (res.state) mcpState.value = res.state
+  if (res.ok) toolsFeedback.value = 'Servidor e segredos removidos.'
+}
+
+async function toggleCustomServerTool(serverId: string, toolName: string, allowed: boolean) {
+  if (!window.pingo?.mcp) return
+  const res = await window.pingo.mcp.setServerToolAllowed(serverId, toolName, allowed)
+  if (res.state) mcpState.value = res.state
+}
+
+async function runImportServers() {
+  if (!window.pingo?.mcp) return
+  toolsFeedback.value = ''
+  toolsError.value = ''
+  const res = await window.pingo.mcp.importServersJson(importExportJson.value)
+  if (res.state) mcpState.value = res.state
+  if (!res.ok) {
+    toolsError.value = res.error || 'Falha ao importar JSON.'
+    return
+  }
+  const warnText = res.warnings && res.warnings.length > 0 ? ` Avisos: ${res.warnings.join(' | ')}` : ''
+  toolsFeedback.value = `Importados ${res.imported?.length ?? 0} servidor(es) (desativados por padrão).${warnText}`
+}
+
+async function runExportServers() {
+  if (!window.pingo?.mcp) return
+  const res = await window.pingo.mcp.exportServersJson()
+  if (res.ok) {
+    importExportJson.value = res.json
+    showImportExport.value = true
+    toolsFeedback.value = 'JSON exportado sem segredos (placeholders aplicados).'
   }
 }
 
@@ -1408,6 +1536,148 @@ onBeforeUnmount(() => {
                 </span>
               </label>
             </div>
+          </div>
+
+          <div class="settings__field">
+            <span class="settings__label">Ecossistema MCP (servidores de terceiros)</span>
+            <span class="settings__hint">
+              Atenção: servidores STDIO executam comandos locais com suas permissões. Novos cadastros ficam desativados por padrão e segredos não são exportados.
+            </span>
+            <div class="segmented" role="group" aria-label="Transporte MCP">
+              <button
+                type="button"
+                class="segmented__btn"
+                :class="{ 'segmented__btn--active': newServerTransport === 'stdio' }"
+                @click="newServerTransport = 'stdio'"
+              >
+                STDIO local
+              </button>
+              <button
+                type="button"
+                class="segmented__btn"
+                :class="{ 'segmented__btn--active': newServerTransport === 'http' }"
+                @click="newServerTransport = 'http'"
+              >
+                Streamable HTTP
+              </button>
+            </div>
+            <input
+              v-model="newServerName"
+              class="settings__input"
+              maxlength="64"
+              placeholder="Nome do servidor (ex.: notas-mcp)"
+              :disabled="!hasNativeBridge"
+            />
+            <template v-if="newServerTransport === 'stdio'">
+              <input
+                v-model="newServerCommand"
+                class="settings__input"
+                placeholder="Comando (ex.: npx ou node)"
+                :disabled="!hasNativeBridge"
+              />
+              <input
+                v-model="newServerArgs"
+                class="settings__input"
+                placeholder="Argumentos separados por espaço"
+                :disabled="!hasNativeBridge"
+              />
+            </template>
+            <template v-else>
+              <input
+                v-model="newServerUrl"
+                class="settings__input"
+                placeholder="URL (ex.: https://mcp.exemplo.com/mcp)"
+                :disabled="!hasNativeBridge"
+              />
+              <input
+                v-model="newServerToken"
+                class="settings__input"
+                type="password"
+                autocomplete="off"
+                placeholder="Token Bearer opcional (salvo no Keychain)"
+                :disabled="!hasNativeBridge"
+              />
+            </template>
+            <div class="settings__actions">
+              <button
+                type="button"
+                class="send"
+                :disabled="!hasNativeBridge || !newServerName.trim()"
+                @click="addCustomMcpServer"
+              >
+                Adicionar
+              </button>
+              <button type="button" class="secondary-btn" :disabled="!hasNativeBridge" @click="showImportExport = !showImportExport">
+                Importar JSON
+              </button>
+              <button type="button" class="secondary-btn" :disabled="!hasNativeBridge" @click="runExportServers">
+                Exportar
+              </button>
+            </div>
+
+            <div v-if="showImportExport" class="memory-item">
+              <textarea
+                v-model="importExportJson"
+                class="settings__textarea"
+                rows="4"
+                placeholder='{"mcpServers": {"exemplo": {"command": "node", "args": ["server.js"]}}}'
+              />
+              <div class="memory-item__actions">
+                <button type="button" class="inline-btn inline-btn--primary" @click="runImportServers">
+                  Importar (desativados)
+                </button>
+                <button type="button" class="inline-btn" @click="showImportExport = false">Fechar</button>
+              </div>
+            </div>
+
+            <div v-if="mcpState.customServers.length > 0" class="memory-list">
+              <div v-for="srv in mcpState.customServers" :key="srv.id" class="memory-item">
+                <div class="message__top">
+                  <strong>{{ srv.name }}</strong>
+                  <span class="settings__hint">{{ srv.transport.toUpperCase() }} · {{ srv.status }}</span>
+                </div>
+                <code class="tool-args">
+                  {{ srv.transport === 'stdio' ? `${srv.command} ${srv.args.join(' ')}`.trim() : srv.url }}
+                </code>
+                <div class="memory-item__actions">
+                  <button type="button" class="inline-btn" @click="toggleCustomServer(srv.id, !srv.enabled)">
+                    {{ srv.enabled ? 'Desativar' : 'Ativar' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="inline-btn"
+                    :disabled="!srv.enabled || discoveringServerId === srv.id"
+                    @click="discoverCustomServerTools(srv.id)"
+                  >
+                    {{ discoveringServerId === srv.id ? 'Testando…' : 'Descobrir tools' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="inline-btn"
+                    :disabled="!srv.enabled || discoveringServerId === srv.id"
+                    @click="restartCustomServer(srv.id)"
+                  >
+                    Reiniciar
+                  </button>
+                  <button type="button" class="inline-btn" @click="removeCustomServer(srv.id)">Remover</button>
+                </div>
+                <p v-if="srv.lastError" class="settings__feedback settings__feedback--error">{{ srv.lastError }}</p>
+                <div v-if="srv.discoveredTools.length > 0" class="essential-list">
+                  <label v-for="t in srv.discoveredTools" :key="t.name" class="settings__checkbox">
+                    <input
+                      type="checkbox"
+                      :checked="srv.allowedTools.includes(t.name)"
+                      @change="toggleCustomServerTool(srv.id, t.name, ($event.target as HTMLInputElement).checked)"
+                    />
+                    <span>{{ t.name }}</span>
+                  </label>
+                </div>
+                <div v-if="srv.logs.length > 0" class="audit-list">
+                  <span v-for="(line, idx) in srv.logs.slice(-3)" :key="idx" class="settings__hint">{{ line }}</span>
+                </div>
+              </div>
+            </div>
+            <p v-if="toolsError" class="settings__feedback settings__feedback--error" role="alert">{{ toolsError }}</p>
           </div>
 
           <div class="settings__field">

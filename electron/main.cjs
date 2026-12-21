@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, screen, Tray } = require('electron')
+const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, safeStorage, screen, Tray } = require('electron')
 const path = require('node:path')
 const {
   DEFAULT_VISUAL_STATE,
@@ -526,6 +526,81 @@ function registerIpcHandlers() {
     }
   })
 
+  function buildFullMcpState() {
+    return {
+      ...mcpManager.getState(),
+      reminders: reminderRunner.listReminders({ includeAll: false }),
+    }
+  }
+
+  ipcMain.handle('pingo:mcp-server-add', (event, input) => {
+    assertAuthorizedSender(event)
+    const res = mcpManager.addCustomServer(input)
+    return { ...res, state: buildFullMcpState() }
+  })
+
+  ipcMain.handle('pingo:mcp-server-remove', async (event, serverId) => {
+    assertAuthorizedSender(event)
+    if (typeof serverId !== 'string' || !serverId.trim()) {
+      return { ok: false, error: 'ID de servidor inválido.', state: buildFullMcpState() }
+    }
+    const res = await mcpManager.removeCustomServer(serverId)
+    return { ...res, state: buildFullMcpState() }
+  })
+
+  ipcMain.handle('pingo:mcp-server-set-enabled', async (event, payload) => {
+    assertAuthorizedSender(event)
+    if (!payload || typeof payload !== 'object' || typeof payload.serverId !== 'string' || typeof payload.enabled !== 'boolean') {
+      return { ok: false, error: 'Parâmetro inválido.', state: buildFullMcpState() }
+    }
+    const res = await mcpManager.setCustomServerEnabled(payload.serverId, payload.enabled)
+    return { ...res, state: buildFullMcpState() }
+  })
+
+  ipcMain.handle('pingo:mcp-server-discover', async (event, serverId) => {
+    assertAuthorizedSender(event)
+    if (typeof serverId !== 'string' || !serverId.trim()) {
+      return { ok: false, error: 'ID de servidor inválido.', state: buildFullMcpState() }
+    }
+    const res = await mcpManager.discoverCustomServer(serverId)
+    return { ...res, state: buildFullMcpState() }
+  })
+
+  ipcMain.handle('pingo:mcp-server-restart', async (event, serverId) => {
+    assertAuthorizedSender(event)
+    if (typeof serverId !== 'string' || !serverId.trim()) {
+      return { ok: false, error: 'ID de servidor inválido.', state: buildFullMcpState() }
+    }
+    const res = await mcpManager.restartCustomServer(serverId)
+    return { ...res, state: buildFullMcpState() }
+  })
+
+  ipcMain.handle('pingo:mcp-server-set-tool-allowed', (event, payload) => {
+    assertAuthorizedSender(event)
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      typeof payload.serverId !== 'string' ||
+      typeof payload.toolName !== 'string' ||
+      typeof payload.allowed !== 'boolean'
+    ) {
+      return { ok: false, error: 'Parâmetro inválido.', state: buildFullMcpState() }
+    }
+    const res = mcpManager.setCustomServerToolAllowed(payload.serverId, payload.toolName, payload.allowed)
+    return { ...res, state: buildFullMcpState() }
+  })
+
+  ipcMain.handle('pingo:mcp-servers-import', (event, rawJson) => {
+    assertAuthorizedSender(event)
+    const res = mcpManager.importCustomServersJson(rawJson)
+    return { ...res, state: buildFullMcpState() }
+  })
+
+  ipcMain.handle('pingo:mcp-servers-export', (event) => {
+    assertAuthorizedSender(event)
+    return { ok: true, json: mcpManager.exportCustomServersJson() }
+  })
+
   ipcMain.handle('pingo:context-get-state', (event) => {
     assertAuthorizedSender(event)
     return contextService.getState()
@@ -626,6 +701,7 @@ app.whenReady().then(() => {
   mcpManager = createMcpManager({
     baseDir: userDataDir,
     remindersDbPath,
+    safeStorage,
     getAuthorizedFsRoot: () => {
       const st = contextService.getState()
       return st.profiles[st.activeProfile]?.rootDir || null

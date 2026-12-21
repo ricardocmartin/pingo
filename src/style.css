@@ -90,6 +90,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .settings__field { display: flex; flex-direction: column; gap: 4px; }
 .settings__label { color: var(--muted); font-size: 11px; font-weight: 600; }
 .settings__input { width: 100%; padding: 7px 9px; border-radius: 9px; border: 1px solid #45636c; background: #0b232a; color: var(--off-white); font-size: 12px; }
+.settings__textarea { width: 100%; padding: 7px 9px; border-radius: 9px; border: 1px solid #45636c; background: #0b232a; color: var(--off-white); font-size: 11px; font-family: ui-monospace, SFMono-Regular, monospace; resize: vertical; }
 .settings__checkbox { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--off-white); cursor: pointer; }
 .settings__actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
 .secondary-btn { border: 1px solid #45636c; background: var(--panel); color: var(--off-white); border-radius: 8px; padding: 7px 10px; font-size: 12px; }

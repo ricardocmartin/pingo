@@ -199,7 +199,9 @@ function createChatService(options = {}) {
 
         const loopMessages = prompt.messages.map((m) => ({ ...m }))
         const enabledTools =
-          mcpManager && snapshotConfig.mode === 'ollama' ? mcpManager.getEnabledToolDefinitions() : []
+          mcpManager && snapshotConfig.mode === 'ollama'
+            ? mcpManager.getEnabledToolDefinitions(userMessage.text)
+            : []
 
         let finalMetrics = null
 

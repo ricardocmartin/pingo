@@ -1,5 +1,5 @@
 # Fase 06 — Ecossistema MCP
-Status: planejada; depende da fase 05.
+Status: **concluída (v0.0.6)**. Código inclui registro persistente de servidores MCP de terceiros (STDIO e Streamable HTTP) desativados por padrão, cofre de segredos cifrado via `safeStorage`/Keychain (`electron/mcp/secret-store.cjs`), importação/exportação JSON compatível com `mcpServers` sem exportar segredos, descoberta dinâmica `tools/list`, allowlist por ferramenta, seleção de tools por relevância, tratamento de 401/403 e servidores incompatíveis, UI de catálogo/logs na aba Ferramentas, 44 testes unitários passando e smoke test manual no macOS validado com servidor MCP STDIO real de terceiros.
 
 ## Objetivo
 Cadastrar e gerenciar servidores MCP de terceiros de forma extensível, sem codificar integrações uma a uma.
@@ -13,11 +13,17 @@ Cadastrar e gerenciar servidores MCP de terceiros de forma extensível, sem codi
 - Segredos com armazenamento seguro, isolamento proporcional ao risco de servidor executável.
 
 ## Tarefas
-- [ ] Registro e ciclo de vida de servidores (iniciar, conectar, desconectar, reiniciar).
-- [ ] Importação/validação e gerenciamento de permissões.
-- [ ] UI para catálogo, teste de conexão, ferramentas e logs.
-- [ ] Tratamento de servidores incompatíveis e falhas de autenticação.
-- [ ] Testes com MCPs fixtures locais e remoto de teste.
+- [x] Registro e ciclo de vida de servidores (iniciar, conectar, desconectar, reiniciar) (`electron/mcp/registry.cjs`, `electron/mcp/mcp-manager.cjs`).
+- [x] Importação/validação, cofre de segredos e gerenciamento de permissões (`electron/mcp/secret-store.cjs`, `electron/mcp/registry.cjs`).
+- [x] UI para catálogo, teste de conexão, ferramentas e logs (`src/App.vue`, `electron/main.cjs`, `electron/preload.cjs`).
+- [x] Tratamento de servidores incompatíveis e falhas de autenticação (`electron/mcp/mcp-manager.cjs`).
+- [x] Testes com MCPs fixtures locais e remoto de teste (`tests/mcp-ecosystem.test.ts`).
+- [x] Smoke test manual no macOS cadastrando/importando um servidor MCP real de terceiros pela UI.
+
+## Validação
+- `npm run check` aprovado: 44 testes unitários (`mock-reply` + `window-state` + `tray-icon` + `llm` + `context` + `mcp` + `mcp-external` + `mcp-ecosystem`), `vue-tsc --noEmit` e `vite build`.
+- Incompatibilidade documentada: transporte legado `sse` é rejeitado na importação com aviso explícito; apenas `stdio` e Streamable `http` são suportados.
+- Smoke test manual no macOS aprovado pelo usuário com importação JSON, descoberta de tools, autorização seletiva e execução real de ferramenta de terceiros via STDIO.
 
 ## Aceite
 - Cadastrar um novo MCP de teste sem alterar código.

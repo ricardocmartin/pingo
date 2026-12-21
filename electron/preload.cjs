@@ -49,6 +49,15 @@ contextBridge.exposeInMainWorld('pingo', {
     setNetworkEnabled: (enabled) => ipcRenderer.invoke('pingo:mcp-set-network-enabled', enabled),
     setDefaultCity: (city) => ipcRenderer.invoke('pingo:mcp-set-default-city', city),
     cancelReminder: (id) => ipcRenderer.invoke('pingo:mcp-cancel-reminder', id),
+    addServer: (input) => ipcRenderer.invoke('pingo:mcp-server-add', input),
+    removeServer: (serverId) => ipcRenderer.invoke('pingo:mcp-server-remove', serverId),
+    setServerEnabled: (serverId, enabled) => ipcRenderer.invoke('pingo:mcp-server-set-enabled', { serverId, enabled }),
+    discoverServer: (serverId) => ipcRenderer.invoke('pingo:mcp-server-discover', serverId),
+    restartServer: (serverId) => ipcRenderer.invoke('pingo:mcp-server-restart', serverId),
+    setServerToolAllowed: (serverId, toolName, allowed) =>
+      ipcRenderer.invoke('pingo:mcp-server-set-tool-allowed', { serverId, toolName, allowed }),
+    importServersJson: (rawJson) => ipcRenderer.invoke('pingo:mcp-servers-import', rawJson),
+    exportServersJson: () => ipcRenderer.invoke('pingo:mcp-servers-export'),
     onReminderFired: (listener) => {
       if (typeof listener !== 'function') return () => {}
       const wrapped = (_event, reminder) => listener(reminder)
