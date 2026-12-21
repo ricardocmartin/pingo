@@ -13,14 +13,20 @@ function truncateTextToTokens(text, maxTokens) {
 }
 
 function buildPromptMessages(history, options = {}) {
-  const systemPrompt = typeof options.systemPrompt === 'string' ? options.systemPrompt : PINGO_SYSTEM_PROMPT
+  const baseSystemPrompt = typeof options.systemPrompt === 'string' ? options.systemPrompt : PINGO_SYSTEM_PROMPT
+  const contextBlock = typeof options.contextBlock === 'string' && options.contextBlock.trim()
+    ? options.contextBlock.trim()
+    : ''
   const maxContextTokens =
     typeof options.maxContextTokens === 'number' && Number.isFinite(options.maxContextTokens)
       ? Math.max(512, Math.round(options.maxContextTokens))
       : DEFAULT_CONTEXT_TOKENS
 
   const reservedForReply = Math.min(1024, Math.floor(maxContextTokens * 0.25))
-  const systemTokens = estimateTokens(systemPrompt)
+  const maxContextBlockTokens = Math.max(256, Math.floor(maxContextTokens * 0.35))
+  const clippedContext = contextBlock ? truncateTextToTokens(contextBlock, maxContextBlockTokens) : ''
+  const fullSystemPrompt = clippedContext ? `${baseSystemPrompt}\n\n${clippedContext}` : baseSystemPrompt
+  const systemTokens = estimateTokens(fullSystemPrompt)
   const availableForHistory = Math.max(256, maxContextTokens - reservedForReply - systemTokens)
 
   const eligible = Array.isArray(history)
@@ -54,7 +60,7 @@ function buildPromptMessages(history, options = {}) {
 
   selected.reverse()
 
-  const messages = [{ role: 'system', content: systemPrompt }, ...selected]
+  const messages = [{ role: 'system', content: fullSystemPrompt }, ...selected]
   return {
     messages,
     estimatedTokens: systemTokens + usedTokens,

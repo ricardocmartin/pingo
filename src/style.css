@@ -62,6 +62,21 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .error { margin: 0; color: var(--yellow); font-size: 12px; line-height: 1.35; }
 .error-box__actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .inline-btn { border: 1px solid #45636c; background: var(--panel); color: var(--off-white); border-radius: 7px; padding: 4px 8px; font-size: 11px; }
+.inline-btn--primary { border-color: var(--mint); background: #59d6be22; color: var(--mint); font-weight: 600; }
+.message__top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.message__remember { border: 0; background: transparent; color: var(--muted); font-size: 10px; padding: 0 2px; opacity: 0.75; }
+.message__remember:hover { color: var(--mint); opacity: 1; }
+.sources { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
+.source-pill { font-size: 10px; color: var(--muted); background: #0b232a; border: 1px solid #35525b; border-radius: 6px; padding: 2px 6px; }
+.memory-confirm { margin: 0 12px 8px; padding: 8px 10px; background: var(--panel); border: 1px solid #45636c; border-radius: 11px; display: flex; flex-direction: column; gap: 6px; }
+.settings__path { margin: 0; font-size: 11px; color: var(--off-white); background: #0b232a; border: 1px solid #35525b; border-radius: 8px; padding: 6px 8px; word-break: break-all; }
+.inline-row { display: flex; gap: 6px; align-items: center; }
+.inline-row .settings__input { flex: 1; min-width: 0; }
+.essential-list { display: flex; flex-direction: column; gap: 4px; max-height: 84px; overflow-y: auto; padding: 4px 6px; background: #0b232a; border: 1px solid #35525b; border-radius: 8px; }
+.memory-list { display: flex; flex-direction: column; gap: 6px; }
+.memory-item { padding: 6px 8px; background: #0b232a; border: 1px solid #35525b; border-radius: 8px; display: flex; flex-direction: column; gap: 5px; }
+.memory-item__text { margin: 0; font-size: 12px; line-height: 1.35; color: var(--off-white); }
+.memory-item__actions { display: flex; gap: 6px; }
 .settings { padding: 0 14px 8px; overflow-y: auto; min-height: 0; flex: 1; display: flex; flex-direction: column; gap: 9px; }
 .settings__field { display: flex; flex-direction: column; gap: 4px; }
 .settings__label { color: var(--muted); font-size: 11px; font-weight: 600; }

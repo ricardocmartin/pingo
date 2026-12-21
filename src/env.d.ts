@@ -23,11 +23,18 @@ export interface PingoChatConfig {
   timeoutMs: number
 }
 
+export interface PingoChatSource {
+  kind: 'rag' | 'essential' | 'memory'
+  file: string
+  section: string
+}
+
 export interface PingoChatMessage {
   id: string
   role: 'user' | 'assistant'
   text: string
   createdAt: number
+  sources?: PingoChatSource[]
 }
 
 export interface PingoChatMetrics {
@@ -82,8 +89,53 @@ export interface PingoChatSendResult {
 
 export type PingoChatEvent =
   | { requestId: string; messageId: string; type: 'delta'; content: string }
-  | { requestId: string; messageId: string; type: 'done'; metrics: PingoChatMetrics | null }
+  | { requestId: string; messageId: string; type: 'done'; metrics: PingoChatMetrics | null; sources?: PingoChatSource[] }
   | { requestId: string; messageId: string; type: 'error'; code: string; message: string }
+
+export type PingoProfileId = 'personal' | 'work'
+
+export interface PingoProfileConfig {
+  rootDir: string | null
+  essentialFiles: string[]
+}
+
+export interface PingoIndexStats {
+  fileCount: number
+  chunkCount: number
+  vectorCount: number
+  indexedEmbeddingModel: string | null
+  lastIndexedAt: number | null
+}
+
+export interface PingoMemoryItem {
+  id: string
+  text: string
+  source: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface PingoContextState {
+  activeProfile: PingoProfileId
+  embeddingModel: string
+  profiles: Record<PingoProfileId, PingoProfileConfig>
+  stats: PingoIndexStats
+  indexedFiles: string[]
+  memories: PingoMemoryItem[]
+}
+
+export interface PingoContextMutationResult {
+  ok: boolean
+  cancelled?: boolean
+  error?: string
+  warning?: string
+  added?: number
+  updated?: number
+  removed?: number
+  unchanged?: number
+  embeddingUsed?: boolean
+  state?: PingoContextState
+}
 
 declare global {
   interface Window {
@@ -103,6 +155,20 @@ declare global {
         cancel(requestId?: string): Promise<{ ok: boolean; cancelled: boolean }>
         clearHistory(): Promise<{ ok: boolean }>
         onEvent(listener: (event: PingoChatEvent) => void): () => void
+      }
+      context: {
+        getState(): Promise<PingoContextState>
+        setProfile(profile: PingoProfileId): Promise<PingoContextMutationResult>
+        pickDirectory(): Promise<PingoContextMutationResult>
+        clearDirectory(): Promise<PingoContextMutationResult>
+        setEmbeddingModel(model: string): Promise<PingoContextMutationResult>
+        setEssentialFiles(files: string[]): Promise<PingoContextMutationResult>
+        reindex(): Promise<PingoContextMutationResult>
+        clearIndex(): Promise<PingoContextMutationResult>
+        addMemory(text: string, source?: string): Promise<PingoContextMutationResult>
+        updateMemory(id: string, text: string): Promise<PingoContextMutationResult>
+        deleteMemory(id: string): Promise<PingoContextMutationResult>
+        clearMemories(): Promise<PingoContextMutationResult>
       }
     }
   }

@@ -27,4 +27,18 @@ contextBridge.exposeInMainWorld('pingo', {
       return () => ipcRenderer.removeListener('pingo:chat-event', wrapped)
     },
   },
+  context: {
+    getState: () => ipcRenderer.invoke('pingo:context-get-state'),
+    setProfile: (profile) => ipcRenderer.invoke('pingo:context-set-profile', profile),
+    pickDirectory: () => ipcRenderer.invoke('pingo:context-pick-directory'),
+    clearDirectory: () => ipcRenderer.invoke('pingo:context-clear-directory'),
+    setEmbeddingModel: (model) => ipcRenderer.invoke('pingo:context-set-embedding-model', model),
+    setEssentialFiles: (files) => ipcRenderer.invoke('pingo:context-set-essential-files', files),
+    reindex: () => ipcRenderer.invoke('pingo:context-reindex'),
+    clearIndex: () => ipcRenderer.invoke('pingo:context-clear-index'),
+    addMemory: (text, source) => ipcRenderer.invoke('pingo:context-add-memory', { text, source }),
+    updateMemory: (id, text) => ipcRenderer.invoke('pingo:context-update-memory', { id, text }),
+    deleteMemory: (id) => ipcRenderer.invoke('pingo:context-delete-memory', id),
+    clearMemories: () => ipcRenderer.invoke('pingo:context-clear-memories'),
+  },
 })

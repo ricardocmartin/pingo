@@ -16,6 +16,7 @@ const { createDemoProvider, createOllamaProvider } = require('./providers.cjs')
 function createChatService(options = {}) {
   const configFilePath = options.configFilePath || null
   const historyFilePath = options.historyFilePath || null
+  const contextService = options.contextService || null
   const providerFactory = options.providerFactory || defaultProviderFactory
 
   let config = configFilePath ? loadChatConfig(configFilePath) : loadChatConfig('')
@@ -148,16 +149,34 @@ function createChatService(options = {}) {
     const assistantMessageId = crypto.randomUUID()
     const controller = new AbortController()
     const snapshotConfig = { ...config }
-    const prompt = buildPromptMessages(history, {
-      systemPrompt: PINGO_SYSTEM_PROMPT,
-      maxContextTokens: snapshotConfig.contextTokens,
-    })
+    const snapshotHistory = history.map((m) => ({ ...m }))
 
     const provider = providerFactory(snapshotConfig)
 
     const runPromise = (async () => {
       let accumulated = ''
+      let retrievedSources = []
       try {
+        let contextBlock = ''
+        if (contextService && snapshotConfig.mode === 'ollama') {
+          try {
+            const retrieved = await contextService.retrieveForQuery(userMessage.text, {
+              signal: controller.signal,
+            })
+            contextBlock = retrieved.contextBlock || ''
+            retrievedSources = retrieved.sources || []
+          } catch {
+            contextBlock = ''
+            retrievedSources = []
+          }
+        }
+
+        const prompt = buildPromptMessages(snapshotHistory, {
+          systemPrompt: PINGO_SYSTEM_PROMPT,
+          maxContextTokens: snapshotConfig.contextTokens,
+          contextBlock,
+        })
+
         for await (const event of provider.stream(prompt.messages, controller.signal, {
           estimatedTokens: prompt.estimatedTokens,
           truncatedMessages: prompt.truncatedMessages,
@@ -175,15 +194,16 @@ function createChatService(options = {}) {
           } else if (event.type === 'done') {
             const assistantText = accumulated.trim()
             if (assistantText) {
-              history = [
-                ...history,
-                {
-                  id: assistantMessageId,
-                  role: 'assistant',
-                  text: assistantText,
-                  createdAt: Date.now(),
-                },
-              ].slice(-MAX_HISTORY_MESSAGES)
+              const entry = {
+                id: assistantMessageId,
+                role: 'assistant',
+                text: assistantText,
+                createdAt: Date.now(),
+              }
+              if (retrievedSources.length > 0) {
+                entry.sources = retrievedSources
+              }
+              history = [...history, entry].slice(-MAX_HISTORY_MESSAGES)
               persistHistoryIfEnabled()
             }
             lastMetrics = event.metrics || null
@@ -193,6 +213,7 @@ function createChatService(options = {}) {
                 messageId: assistantMessageId,
                 type: 'done',
                 metrics: lastMetrics,
+                sources: retrievedSources,
               })
             }
             return

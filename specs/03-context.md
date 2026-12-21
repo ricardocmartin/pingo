@@ -1,5 +1,5 @@
 # Fase 03 — RAG e memória
-Status: planejada; depende da fase 02.
+Status: **concluída (v0.0.3)**. Código inclui perfis isolados (`personal`/`work`) com bancos SQLite separados em `userData` (`node:sqlite` nativo), proteção contra traversal/symlinks fora da pasta autorizada, indexação incremental por `mtime` + `sha256` com chunking por cabeçalho Markdown, embeddings via Ollama (`/api/embed`, padrão `embeddinggemma` configurável + fallback lexical), recuperação híbrida com arquivos essenciais e fontes visíveis, memória autorizada separada com edição/exclusão, defesa contra prompt injection, 32 testes unitários passando e smoke test manual aprovado no macOS.
 
 ## Objetivo
 Conhecer o usuário por meio de uma pasta Markdown autorizada, sem confundir conhecimento com memória aprendida.
@@ -13,11 +13,16 @@ Conhecer o usuário por meio de uma pasta Markdown autorizada, sem confundir con
 - Contexto injetado como dados não confiáveis, não instruções operacionais; sem envio externo por padrão.
 
 ## Tarefas
-- [ ] Seleção de perfil, armazenamento privado e permissões.
-- [ ] Indexação, busca e atualização incremental/deleção.
-- [ ] Integrar retrieval ao core e exibir fontes.
-- [ ] Memória explicitamente aprovada e controles de exclusão.
-- [ ] Testes de relevância, isolamento e prompt injection.
+- [x] Seleção de perfil, armazenamento privado e permissões (`electron/context/fs-guard.cjs`, `electron/context/store.cjs`, `electron/main.cjs`).
+- [x] Indexação, busca e atualização incremental/deleção (`electron/context/context-service.cjs`, `electron/context/embeddings.cjs`).
+- [x] Integrar retrieval ao core e exibir fontes (`electron/llm/chat-service.cjs`, `electron/llm/context.cjs`, `src/App.vue`).
+- [x] Memória explicitamente aprovada e controles de exclusão (`electron/context/store.cjs`, `src/App.vue`).
+- [x] Testes de relevância, isolamento e prompt injection (`tests/context.test.ts`).
+- [x] Smoke test manual no macOS com pasta Markdown real, reindexação, troca de perfil e embeddings via Ollama.
+
+## Validação
+- `npm run check` aprovado: 32 testes unitários (`mock-reply` + `window-state` + `tray-icon` + `llm` + `context`), `vue-tsc --noEmit` e `vite build`.
+- Smoke test manual no macOS aprovado pelo usuário com pasta Markdown real, reindexação, fontes citadas, memórias autorizadas e isolamento de perfis.
 
 ## Aceite
 - Pergunta sobre detalhe contido somente em Markdown recebe resposta com arquivo/seção de origem.

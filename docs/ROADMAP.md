@@ -4,7 +4,7 @@
 |---|---|---|
 | 01 Desktop | Implementada; aguardando smoke test manual no macOS | Personagem e chat estático completos |
 | 02 LLM | Concluída (v0.0.2) | Conversação local e streaming |
-| 03 Contexto | Planejada | RAG Markdown e memória autorizada |
+| 03 Contexto | Concluída (v0.0.3) | RAG Markdown e memória autorizada |
 | 04 MCP local | Planejada | Ferramentas somente leitura e lembrete básico |
 | 05 MCP externo | Planejada | Consultas online com proveniência |
 | 06 Host MCP | Planejada | Cadastro genérico e controle de permissões |

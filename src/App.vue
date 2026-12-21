@@ -8,11 +8,21 @@ import type {
   PingoChatHealth,
   PingoChatMetrics,
   PingoChatMode,
+  PingoChatSource,
+  PingoContextState,
   PingoDesktopState,
+  PingoProfileId,
 } from './env'
 
-type UiMessage = { id: string; role: 'assistant' | 'user'; text: string; greeting?: boolean }
+type UiMessage = {
+  id: string
+  role: 'assistant' | 'user'
+  text: string
+  greeting?: boolean
+  sources?: PingoChatSource[]
+}
 type Mood = 'idle' | 'thinking' | 'happy' | 'error'
+type SettingsTab = 'llm' | 'context'
 
 const DRAG_THRESHOLD_PX = 5
 
@@ -38,6 +48,7 @@ const hasNativeBridge = typeof window !== 'undefined' && Boolean(window.pingo?.c
 const expanded = ref(true)
 const muted = ref(false)
 const showSettings = ref(false)
+const settingsTab = ref<SettingsTab>('llm')
 const draft = ref('')
 const mood = ref<Mood>('idle')
 const busy = ref(false)
@@ -57,6 +68,26 @@ const checkingHealth = ref(false)
 const lastMetrics = ref<PingoChatMetrics | null>(null)
 const activeRequestId = ref<string | null>(null)
 const streamingMessageId = ref<string | null>(null)
+
+const contextState = ref<PingoContextState>({
+  activeProfile: 'personal',
+  embeddingModel: 'embeddinggemma',
+  profiles: {
+    personal: { rootDir: null, essentialFiles: [] },
+    work: { rootDir: null, essentialFiles: [] },
+  },
+  stats: { fileCount: 0, chunkCount: 0, vectorCount: 0, indexedEmbeddingModel: null, lastIndexedAt: null },
+  indexedFiles: [],
+  memories: [],
+})
+const embeddingModelDraft = ref('embeddinggemma')
+const indexing = ref(false)
+const contextFeedback = ref('')
+const contextError = ref('')
+const newMemoryDraft = ref('')
+const editingMemoryId = ref<string | null>(null)
+const editingMemoryText = ref('')
+const pendingMemoryDraft = ref<string | null>(null)
 
 const history = ref<HTMLElement>()
 const composer = ref<HTMLInputElement>()
@@ -107,8 +138,17 @@ const statusText = computed(() => {
     return `Ollama indisponível${suffix}`
   }
   const profileSuffix = chatConfig.value.responseMode !== 'default' ? ` · ${chatConfig.value.responseMode}` : ''
-  return `Ollama local · ${chatConfig.value.model}${profileSuffix}${suffix}`
+  const activeProfileLabel = contextState.value.activeProfile === 'work' ? 'Profissional' : 'Pessoal'
+  const hasActiveContext =
+    Boolean(contextState.value.profiles[contextState.value.activeProfile].rootDir) ||
+    contextState.value.memories.length > 0
+  const contextSuffix = hasActiveContext ? ` · ${activeProfileLabel}` : ''
+  return `Ollama local · ${chatConfig.value.model}${profileSuffix}${contextSuffix}${suffix}`
 })
+
+const activeProfileConfig = computed(
+  () => contextState.value.profiles[contextState.value.activeProfile],
+)
 
 const responseModeHint = computed(() => {
   if (settingsDraft.value.responseMode === 'fast') {
@@ -170,8 +210,179 @@ function scrollToEnd() {
 
 function syncSettingsDraft() {
   settingsDraft.value = { ...chatConfig.value }
+  embeddingModelDraft.value = contextState.value.embeddingModel
   settingsError.value = ''
   settingsSaved.value = ''
+  contextError.value = ''
+  contextFeedback.value = ''
+}
+
+function applyContextState(next?: PingoContextState) {
+  if (!next) return
+  contextState.value = next
+  embeddingModelDraft.value = next.embeddingModel
+}
+
+async function selectProfile(profile: PingoProfileId) {
+  if (!window.pingo?.context || profile === contextState.value.activeProfile) return
+  contextError.value = ''
+  contextFeedback.value = ''
+  const res = await window.pingo.context.setProfile(profile)
+  if (!res.ok) {
+    contextError.value = res.error || 'Não consegui trocar o perfil.'
+    return
+  }
+  applyContextState(res.state)
+  messages.value = [{ ...GREETING_MESSAGE }]
+  lastMetrics.value = null
+  pendingMemoryDraft.value = null
+  const label = profile === 'work' ? 'Profissional' : 'Pessoal'
+  contextFeedback.value = `Perfil alterado para ${label}.`
+  announce(`Perfil ${label} ativado.`)
+}
+
+async function pickContextDirectory() {
+  if (!window.pingo?.context) return
+  contextError.value = ''
+  contextFeedback.value = ''
+  const res = await window.pingo.context.pickDirectory()
+  if (res.cancelled) return
+  if (!res.ok) {
+    contextError.value = res.error || 'Não consegui autorizar a pasta.'
+    return
+  }
+  applyContextState(res.state)
+  contextFeedback.value = 'Pasta autorizada. Clique em Reindexar para indexar os arquivos Markdown.'
+}
+
+async function clearContextDirectory() {
+  if (!window.pingo?.context) return
+  contextError.value = ''
+  const res = await window.pingo.context.clearDirectory()
+  if (res.ok) {
+    applyContextState(res.state)
+    contextFeedback.value = 'Autorização da pasta removida e índice limpo.'
+  }
+}
+
+async function saveEmbeddingModel() {
+  if (!window.pingo?.context) return
+  contextError.value = ''
+  contextFeedback.value = ''
+  const res = await window.pingo.context.setEmbeddingModel(embeddingModelDraft.value)
+  if (!res.ok) {
+    contextError.value = res.error || 'Modelo de embedding inválido.'
+    return
+  }
+  applyContextState(res.state)
+  contextFeedback.value = 'Modelo de embedding atualizado. Reindexe para aplicar.'
+}
+
+async function runReindex() {
+  if (!window.pingo?.context || indexing.value) return
+  indexing.value = true
+  contextError.value = ''
+  contextFeedback.value = ''
+  try {
+    const res = await window.pingo.context.reindex()
+    if (!res.ok) {
+      contextError.value = res.error || 'Falha ao reindexar.'
+      return
+    }
+    applyContextState(res.state)
+    const summary = `Indexado: +${res.added ?? 0} novos, ${res.updated ?? 0} atualizados, ${res.removed ?? 0} removidos.`
+    contextFeedback.value = res.warning ? `${summary} (${res.warning})` : summary
+    announce('Reindexação concluída.')
+  } catch {
+    contextError.value = 'Erro ao indexar a pasta autorizada.'
+  } finally {
+    indexing.value = false
+  }
+}
+
+async function clearContextIndex() {
+  if (!window.pingo?.context) return
+  contextError.value = ''
+  const res = await window.pingo.context.clearIndex()
+  if (res.ok) {
+    applyContextState(res.state)
+    contextFeedback.value = 'Índice apagado.'
+  }
+}
+
+async function toggleEssentialFile(relPath: string) {
+  if (!window.pingo?.context) return
+  contextError.value = ''
+  const current = activeProfileConfig.value.essentialFiles
+  const next = current.includes(relPath)
+    ? current.filter((p) => p !== relPath)
+    : [...current, relPath].slice(0, 5)
+  const res = await window.pingo.context.setEssentialFiles(next)
+  if (!res.ok) {
+    contextError.value = res.error || 'Não consegui atualizar arquivos essenciais.'
+    return
+  }
+  applyContextState(res.state)
+}
+
+async function saveNewMemory(text?: string, source = 'manual') {
+  if (!window.pingo?.context) return
+  const content = (text ?? newMemoryDraft.value).trim()
+  if (!content) return
+  contextError.value = ''
+  contextFeedback.value = ''
+  const res = await window.pingo.context.addMemory(content, source)
+  if (!res.ok) {
+    contextError.value = res.error || 'Não consegui salvar a memória.'
+    return
+  }
+  applyContextState(res.state)
+  if (text === undefined) {
+    newMemoryDraft.value = ''
+  }
+  pendingMemoryDraft.value = null
+  contextFeedback.value = 'Memória salva com sua autorização.'
+  announce('Memória salva.')
+}
+
+function startEditMemory(id: string, text: string) {
+  editingMemoryId.value = id
+  editingMemoryText.value = text
+}
+
+async function commitEditMemory() {
+  if (!window.pingo?.context || !editingMemoryId.value) return
+  const res = await window.pingo.context.updateMemory(editingMemoryId.value, editingMemoryText.value)
+  if (!res.ok) {
+    contextError.value = res.error || 'Não consegui atualizar a memória.'
+    return
+  }
+  applyContextState(res.state)
+  editingMemoryId.value = null
+  editingMemoryText.value = ''
+  contextFeedback.value = 'Memória atualizada.'
+}
+
+async function removeMemory(id: string) {
+  if (!window.pingo?.context) return
+  const res = await window.pingo.context.deleteMemory(id)
+  if (res.ok) {
+    applyContextState(res.state)
+    contextFeedback.value = 'Memória removida.'
+  }
+}
+
+async function clearAllMemories() {
+  if (!window.pingo?.context) return
+  const res = await window.pingo.context.clearMemories()
+  if (res.ok) {
+    applyContextState(res.state)
+    contextFeedback.value = 'Todas as memórias deste perfil foram apagadas.'
+  }
+}
+
+function requestSaveMemoryFromChat(text: string) {
+  pendingMemoryDraft.value = text.slice(0, 500)
 }
 
 function toggleSettings() {
@@ -439,6 +650,10 @@ function handleChatEvent(event: PingoChatEvent) {
     activeRequestId.value = null
     streamingMessageId.value = null
     lastMetrics.value = event.metrics
+    if (event.sources && event.sources.length > 0) {
+      const target = messages.value.find((m) => m.id === event.messageId)
+      if (target) target.sources = event.sources
+    }
     mood.value = 'happy'
     canRetry.value = false
     error.value = ''
@@ -583,11 +798,23 @@ onMounted(async () => {
         settingsDraft.value = { ...chatState.config }
         lastMetrics.value = chatState.lastMetrics
         if (chatState.history.length > 0) {
-          messages.value = chatState.history.map((m) => ({ id: m.id, role: m.role, text: m.text }))
+          messages.value = chatState.history.map((m) => ({
+            id: m.id,
+            role: m.role,
+            text: m.text,
+            sources: m.sources,
+          }))
         }
         await refreshHealth()
       } catch {
         // Mantém fallback local
+      }
+    }
+    if (window.pingo.context) {
+      try {
+        applyContextState(await window.pingo.context.getState())
+      } catch {
+        // Mantém estado padrão
       }
     }
   }
@@ -666,145 +893,350 @@ onBeforeUnmount(() => {
         {{ statusText }}
       </div>
 
-      <section v-if="showSettings" class="settings" aria-label="Configurações de IA local">
-        <div class="settings__field">
-          <span class="settings__label">Modo</span>
-          <div class="segmented" role="group" aria-label="Modo de resposta">
-            <button
-              type="button"
-              class="segmented__btn"
-              :class="{ 'segmented__btn--active': settingsDraft.mode === 'ollama' }"
-              :disabled="!hasNativeBridge"
-              @click="settingsDraft.mode = 'ollama'"
-            >
-              Ollama local
-            </button>
-            <button
-              type="button"
-              class="segmented__btn"
-              :class="{ 'segmented__btn--active': settingsDraft.mode === 'demo' }"
-              @click="settingsDraft.mode = 'demo'"
-            >
-              Demonstração
-            </button>
-          </div>
+      <section v-if="showSettings" class="settings" aria-label="Configurações do Pingo">
+        <div class="segmented" role="tablist" aria-label="Seções de configuração">
+          <button
+            type="button"
+            role="tab"
+            class="segmented__btn"
+            :class="{ 'segmented__btn--active': settingsTab === 'llm' }"
+            :aria-selected="settingsTab === 'llm'"
+            @click="settingsTab = 'llm'"
+          >
+            IA Local
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="segmented__btn"
+            :class="{ 'segmented__btn--active': settingsTab === 'context' }"
+            :aria-selected="settingsTab === 'context'"
+            @click="settingsTab = 'context'"
+          >
+            Contexto &amp; Memória
+          </button>
         </div>
 
-        <template v-if="settingsDraft.mode === 'ollama'">
+        <template v-if="settingsTab === 'llm'">
           <div class="settings__field">
-            <span class="settings__label">Perfil de resposta</span>
-            <div class="segmented segmented--three" role="group" aria-label="Perfil de resposta">
+            <span class="settings__label">Modo</span>
+            <div class="segmented" role="group" aria-label="Modo de resposta">
               <button
                 type="button"
                 class="segmented__btn"
-                :class="{ 'segmented__btn--active': settingsDraft.responseMode === 'fast' }"
+                :class="{ 'segmented__btn--active': settingsDraft.mode === 'ollama' }"
                 :disabled="!hasNativeBridge"
-                @click="settingsDraft.responseMode = 'fast'"
+                @click="settingsDraft.mode = 'ollama'"
               >
-                Fast
+                Ollama local
               </button>
               <button
                 type="button"
                 class="segmented__btn"
-                :class="{ 'segmented__btn--active': settingsDraft.responseMode === 'default' }"
-                :disabled="!hasNativeBridge"
-                @click="settingsDraft.responseMode = 'default'"
+                :class="{ 'segmented__btn--active': settingsDraft.mode === 'demo' }"
+                @click="settingsDraft.mode = 'demo'"
               >
-                Default
-              </button>
-              <button
-                type="button"
-                class="segmented__btn"
-                :class="{ 'segmented__btn--active': settingsDraft.responseMode === 'ultra' }"
-                :disabled="!hasNativeBridge"
-                @click="settingsDraft.responseMode = 'ultra'"
-              >
-                Ultra
+                Demonstração
               </button>
             </div>
-            <span class="settings__hint">{{ responseModeHint }}</span>
           </div>
 
-          <label class="settings__field">
-            <span class="settings__label">Modelo</span>
-            <input
-              v-model="settingsDraft.model"
-              class="settings__input"
-              placeholder="gemma4:e4b-mlx"
-              autocomplete="off"
-              :disabled="!hasNativeBridge"
-            />
+          <template v-if="settingsDraft.mode === 'ollama'">
+            <div class="settings__field">
+              <span class="settings__label">Perfil de resposta</span>
+              <div class="segmented segmented--three" role="group" aria-label="Perfil de resposta">
+                <button
+                  type="button"
+                  class="segmented__btn"
+                  :class="{ 'segmented__btn--active': settingsDraft.responseMode === 'fast' }"
+                  :disabled="!hasNativeBridge"
+                  @click="settingsDraft.responseMode = 'fast'"
+                >
+                  Fast
+                </button>
+                <button
+                  type="button"
+                  class="segmented__btn"
+                  :class="{ 'segmented__btn--active': settingsDraft.responseMode === 'default' }"
+                  :disabled="!hasNativeBridge"
+                  @click="settingsDraft.responseMode = 'default'"
+                >
+                  Default
+                </button>
+                <button
+                  type="button"
+                  class="segmented__btn"
+                  :class="{ 'segmented__btn--active': settingsDraft.responseMode === 'ultra' }"
+                  :disabled="!hasNativeBridge"
+                  @click="settingsDraft.responseMode = 'ultra'"
+                >
+                  Ultra
+                </button>
+              </div>
+              <span class="settings__hint">{{ responseModeHint }}</span>
+            </div>
+
+            <label class="settings__field">
+              <span class="settings__label">Modelo</span>
+              <input
+                v-model="settingsDraft.model"
+                class="settings__input"
+                placeholder="gemma4:e4b-mlx"
+                autocomplete="off"
+                :disabled="!hasNativeBridge"
+              />
+            </label>
+
+            <label v-if="installedModels.length > 0" class="settings__field">
+              <span class="settings__label">Modelos instalados no Ollama</span>
+              <select
+                class="settings__input"
+                :value="installedModels.includes(settingsDraft.model) ? settingsDraft.model : ''"
+                @change="settingsDraft.model = ($event.target as HTMLSelectElement).value || settingsDraft.model"
+              >
+                <option value="">Selecionar modelo detectado…</option>
+                <option v-for="m in installedModels" :key="m" :value="m">{{ m }}</option>
+              </select>
+            </label>
+
+            <label class="settings__field">
+              <span class="settings__label">Endpoint local (loopback)</span>
+              <input
+                v-model="settingsDraft.endpoint"
+                class="settings__input"
+                placeholder="http://127.0.0.1:11434"
+                autocomplete="off"
+                :disabled="!hasNativeBridge"
+              />
+            </label>
+
+            <label class="settings__field">
+              <span class="settings__label">Janela de contexto</span>
+              <select v-model.number="settingsDraft.contextTokens" class="settings__input" :disabled="!hasNativeBridge">
+                <option :value="4096">4096 tokens (padrão)</option>
+                <option :value="6144">6144 tokens</option>
+                <option :value="8192">8192 tokens</option>
+              </select>
+            </label>
+          </template>
+
+          <label class="settings__checkbox">
+            <input v-model="settingsDraft.persistHistory" type="checkbox" :disabled="!hasNativeBridge" />
+            <span>Salvar histórico localmente neste Mac</span>
           </label>
 
-          <label v-if="installedModels.length > 0" class="settings__field">
-            <span class="settings__label">Modelos instalados no Ollama</span>
-            <select
-              class="settings__input"
-              :value="installedModels.includes(settingsDraft.model) ? settingsDraft.model : ''"
-              @change="settingsDraft.model = ($event.target as HTMLSelectElement).value || settingsDraft.model"
+          <div class="settings__actions">
+            <button type="button" class="send" :disabled="!hasNativeBridge" @click="saveSettings">Salvar</button>
+            <button
+              v-if="settingsDraft.mode === 'ollama'"
+              type="button"
+              class="secondary-btn"
+              :disabled="!hasNativeBridge || checkingHealth"
+              @click="refreshHealth"
             >
-              <option value="">Selecionar modelo detectado…</option>
-              <option v-for="m in installedModels" :key="m" :value="m">{{ m }}</option>
-            </select>
-          </label>
+              {{ checkingHealth ? 'Testando…' : 'Testar conexão' }}
+            </button>
+            <button type="button" class="secondary-btn" @click="clearConversation">Limpar conversa</button>
+          </div>
 
-          <label class="settings__field">
-            <span class="settings__label">Endpoint local (loopback)</span>
-            <input
-              v-model="settingsDraft.endpoint"
-              class="settings__input"
-              placeholder="http://127.0.0.1:11434"
-              autocomplete="off"
-              :disabled="!hasNativeBridge"
-            />
-          </label>
-
-          <label class="settings__field">
-            <span class="settings__label">Janela de contexto</span>
-            <select v-model.number="settingsDraft.contextTokens" class="settings__input" :disabled="!hasNativeBridge">
-              <option :value="4096">4096 tokens (padrão)</option>
-              <option :value="6144">6144 tokens</option>
-              <option :value="8192">8192 tokens</option>
-            </select>
-          </label>
+          <p v-if="settingsError" class="settings__feedback settings__feedback--error" role="alert">{{ settingsError }}</p>
+          <p v-else-if="settingsSaved" class="settings__feedback settings__feedback--ok" role="status">{{ settingsSaved }}</p>
+          <p v-if="health && !health.ok && chatConfig.mode === 'ollama'" class="settings__feedback settings__feedback--error">
+            {{ health.message }}
+          </p>
+          <p v-if="formattedMetrics" class="settings__metrics">Última resposta: {{ formattedMetrics }}</p>
         </template>
 
-        <label class="settings__checkbox">
-          <input v-model="settingsDraft.persistHistory" type="checkbox" :disabled="!hasNativeBridge" />
-          <span>Salvar histórico localmente neste Mac</span>
-        </label>
+        <template v-else>
+          <div class="settings__field">
+            <span class="settings__label">Perfil ativo (isolado)</span>
+            <div class="segmented" role="group" aria-label="Perfil de contexto">
+              <button
+                type="button"
+                class="segmented__btn"
+                :class="{ 'segmented__btn--active': contextState.activeProfile === 'personal' }"
+                :disabled="!hasNativeBridge"
+                @click="selectProfile('personal')"
+              >
+                Pessoal
+              </button>
+              <button
+                type="button"
+                class="segmented__btn"
+                :class="{ 'segmented__btn--active': contextState.activeProfile === 'work' }"
+                :disabled="!hasNativeBridge"
+                @click="selectProfile('work')"
+              >
+                Profissional
+              </button>
+            </div>
+          </div>
 
-        <div class="settings__actions">
-          <button type="button" class="send" :disabled="!hasNativeBridge" @click="saveSettings">Salvar</button>
-          <button
-            v-if="settingsDraft.mode === 'ollama'"
-            type="button"
-            class="secondary-btn"
-            :disabled="!hasNativeBridge || checkingHealth"
-            @click="refreshHealth"
-          >
-            {{ checkingHealth ? 'Testando…' : 'Testar conexão' }}
-          </button>
-          <button type="button" class="secondary-btn" @click="clearConversation">Limpar conversa</button>
-        </div>
+          <div class="settings__field">
+            <span class="settings__label">Pasta Markdown autorizada</span>
+            <p class="settings__path">{{ activeProfileConfig.rootDir || 'Nenhuma pasta autorizada' }}</p>
+            <div class="settings__actions">
+              <button type="button" class="send" :disabled="!hasNativeBridge" @click="pickContextDirectory">
+                Escolher pasta…
+              </button>
+              <button
+                v-if="activeProfileConfig.rootDir"
+                type="button"
+                class="secondary-btn"
+                :disabled="!hasNativeBridge || indexing"
+                @click="runReindex"
+              >
+                {{ indexing ? 'Indexando…' : 'Reindexar' }}
+              </button>
+              <button
+                v-if="contextState.stats.fileCount > 0"
+                type="button"
+                class="secondary-btn"
+                :disabled="!hasNativeBridge"
+                @click="clearContextIndex"
+              >
+                Apagar índice
+              </button>
+              <button
+                v-if="activeProfileConfig.rootDir"
+                type="button"
+                class="secondary-btn"
+                :disabled="!hasNativeBridge"
+                @click="clearContextDirectory"
+              >
+                Remover pasta
+              </button>
+            </div>
+            <span class="settings__hint">
+              Índice: {{ contextState.stats.fileCount }} arquivos · {{ contextState.stats.chunkCount }} trechos ·
+              {{ contextState.stats.vectorCount }} vetores
+            </span>
+          </div>
 
-        <p v-if="settingsError" class="settings__feedback settings__feedback--error" role="alert">{{ settingsError }}</p>
-        <p v-else-if="settingsSaved" class="settings__feedback settings__feedback--ok" role="status">{{ settingsSaved }}</p>
-        <p v-if="health && !health.ok && chatConfig.mode === 'ollama'" class="settings__feedback settings__feedback--error">
-          {{ health.message }}
-        </p>
-        <p v-if="formattedMetrics" class="settings__metrics">Última resposta: {{ formattedMetrics }}</p>
+          <div class="settings__field">
+            <span class="settings__label">Modelo de embeddings</span>
+            <div class="inline-row">
+              <input
+                v-model="embeddingModelDraft"
+                class="settings__input"
+                placeholder="embeddinggemma"
+                autocomplete="off"
+                :disabled="!hasNativeBridge"
+              />
+              <button type="button" class="secondary-btn" :disabled="!hasNativeBridge" @click="saveEmbeddingModel">
+                Usar
+              </button>
+            </div>
+            <select
+              v-if="installedModels.length > 0"
+              class="settings__input"
+              :value="installedModels.includes(embeddingModelDraft) ? embeddingModelDraft : ''"
+              @change="embeddingModelDraft = ($event.target as HTMLSelectElement).value || embeddingModelDraft"
+            >
+              <option value="">Selecionar modelo instalado…</option>
+              <option v-for="m in installedModels" :key="m" :value="m">{{ m }}</option>
+            </select>
+          </div>
+
+          <div v-if="contextState.indexedFiles.length > 0" class="settings__field">
+            <span class="settings__label">Arquivos essenciais (sempre incluídos, máx. 5)</span>
+            <div class="essential-list">
+              <label v-for="file in contextState.indexedFiles" :key="file" class="settings__checkbox">
+                <input
+                  type="checkbox"
+                  :checked="activeProfileConfig.essentialFiles.includes(file)"
+                  @change="toggleEssentialFile(file)"
+                />
+                <span>{{ file }}</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings__field">
+            <span class="settings__label">Memórias autorizadas ({{ contextState.memories.length }})</span>
+            <div class="inline-row">
+              <input
+                v-model="newMemoryDraft"
+                class="settings__input"
+                maxlength="500"
+                placeholder="Ex.: Prefiro respostas diretas com exemplos"
+                :disabled="!hasNativeBridge"
+                @keydown.enter.prevent="saveNewMemory()"
+              />
+              <button
+                type="button"
+                class="send"
+                :disabled="!hasNativeBridge || !newMemoryDraft.trim()"
+                @click="saveNewMemory()"
+              >
+                Salvar
+              </button>
+            </div>
+            <div v-if="contextState.memories.length > 0" class="memory-list">
+              <div v-for="mem in contextState.memories" :key="mem.id" class="memory-item">
+                <template v-if="editingMemoryId === mem.id">
+                  <input v-model="editingMemoryText" class="settings__input" maxlength="500" />
+                  <div class="memory-item__actions">
+                    <button type="button" class="inline-btn" @click="commitEditMemory">Salvar</button>
+                    <button type="button" class="inline-btn" @click="editingMemoryId = null">Cancelar</button>
+                  </div>
+                </template>
+                <template v-else>
+                  <p class="memory-item__text">{{ mem.text }}</p>
+                  <div class="memory-item__actions">
+                    <button type="button" class="inline-btn" @click="startEditMemory(mem.id, mem.text)">Editar</button>
+                    <button type="button" class="inline-btn" @click="removeMemory(mem.id)">Excluir</button>
+                  </div>
+                </template>
+              </div>
+              <button type="button" class="secondary-btn" @click="clearAllMemories">Limpar memórias</button>
+            </div>
+          </div>
+
+          <p v-if="contextError" class="settings__feedback settings__feedback--error" role="alert">{{ contextError }}</p>
+          <p v-else-if="contextFeedback" class="settings__feedback settings__feedback--ok" role="status">{{ contextFeedback }}</p>
+        </template>
       </section>
 
       <template v-else>
         <div ref="history" class="history" role="log" aria-live="polite" aria-label="Mensagens">
           <div v-for="message in messages" :key="message.id" class="message" :class="'message--' + message.role">
-            <span class="message__author">{{ message.role === 'assistant' ? 'Pingo' : 'Você' }}</span>
+            <div class="message__top">
+              <span class="message__author">{{ message.role === 'assistant' ? 'Pingo' : 'Você' }}</span>
+              <button
+                v-if="hasNativeBridge && message.role === 'user'"
+                type="button"
+                class="message__remember"
+                title="Anotar como memória autorizada"
+                @click="requestSaveMemoryFromChat(message.text)"
+              >
+                Lembrar
+              </button>
+            </div>
             <p>{{ message.text }}</p>
+            <div v-if="message.sources && message.sources.length > 0" class="sources" aria-label="Fontes utilizadas">
+              <span v-for="(src, idx) in message.sources" :key="idx" class="source-pill">
+                {{ src.kind === 'memory' ? `Memória (${src.section})` : `${src.file} § ${src.section}` }}
+              </span>
+            </div>
           </div>
           <p v-if="busy && !messages.some((m) => m.id === streamingMessageId)" class="thinking" role="status">
             Pensando…
           </p>
+        </div>
+        <div v-if="pendingMemoryDraft !== null" class="memory-confirm" role="region" aria-label="Confirmar memória">
+          <span class="settings__label">Autorizar nova memória ({{ contextState.activeProfile === 'work' ? 'Profissional' : 'Pessoal' }})</span>
+          <input v-model="pendingMemoryDraft" class="settings__input" maxlength="500" />
+          <div class="error-box__actions">
+            <button
+              type="button"
+              class="inline-btn inline-btn--primary"
+              @click="saveNewMemory(pendingMemoryDraft || '', 'chat')"
+            >
+              Confirmar memória
+            </button>
+            <button type="button" class="inline-btn" @click="pendingMemoryDraft = null">Cancelar</button>
+          </div>
         </div>
         <form class="composer" @submit.prevent="send(false)">
           <input

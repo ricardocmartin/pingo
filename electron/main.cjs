@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, screen, Tray } = require('electron')
+const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, Tray } = require('electron')
 const path = require('node:path')
 const {
   DEFAULT_VISUAL_STATE,
@@ -15,12 +15,14 @@ const {
 } = require('./window-state.cjs')
 const { createTrayIconBitmap } = require('./tray-icon.cjs')
 const { createChatService } = require('./llm/chat-service.cjs')
+const { createContextService } = require('./context/context-service.cjs')
 
 const DEV_URL = 'http://127.0.0.1:5173'
 let mainWindow
 let tray
 let stateFilePath
 let chatService
+let contextService
 let visualState = { ...DEFAULT_VISUAL_STATE }
 let activeShortcut = ''
 let saveTimer
@@ -443,15 +445,107 @@ function registerIpcHandlers() {
     assertAuthorizedSender(event)
     return chatService.clearHistory()
   })
+
+  ipcMain.handle('pingo:context-get-state', (event) => {
+    assertAuthorizedSender(event)
+    return contextService.getState()
+  })
+
+  ipcMain.handle('pingo:context-set-profile', (event, profile) => {
+    assertAuthorizedSender(event)
+    const prev = contextService.getState().activeProfile
+    const res = contextService.setActiveProfile(profile)
+    if (res.ok && prev !== profile) {
+      chatService.clearHistory()
+    }
+    return res
+  })
+
+  ipcMain.handle('pingo:context-pick-directory', async (event) => {
+    assertAuthorizedSender(event)
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Selecionar pasta Markdown autorizada',
+      properties: ['openDirectory'],
+    })
+    if (result.canceled || !result.filePaths.length) {
+      return { ok: false, cancelled: true, state: contextService.getState() }
+    }
+    const active = contextService.getState().activeProfile
+    return contextService.setProfileDirectory(active, result.filePaths[0])
+  })
+
+  ipcMain.handle('pingo:context-clear-directory', (event) => {
+    assertAuthorizedSender(event)
+    const active = contextService.getState().activeProfile
+    return contextService.setProfileDirectory(active, null)
+  })
+
+  ipcMain.handle('pingo:context-set-embedding-model', (event, model) => {
+    assertAuthorizedSender(event)
+    return contextService.setEmbeddingModel(model)
+  })
+
+  ipcMain.handle('pingo:context-set-essential-files', (event, files) => {
+    assertAuthorizedSender(event)
+    const active = contextService.getState().activeProfile
+    return contextService.setEssentialFiles(active, files)
+  })
+
+  ipcMain.handle('pingo:context-reindex', (event) => {
+    assertAuthorizedSender(event)
+    const active = contextService.getState().activeProfile
+    return contextService.reindex(active)
+  })
+
+  ipcMain.handle('pingo:context-clear-index', (event) => {
+    assertAuthorizedSender(event)
+    const active = contextService.getState().activeProfile
+    return contextService.clearIndex(active)
+  })
+
+  ipcMain.handle('pingo:context-add-memory', (event, payload) => {
+    assertAuthorizedSender(event)
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, error: 'Parâmetro inválido para memória.' }
+    }
+    const active = contextService.getState().activeProfile
+    return contextService.addMemory(active, payload.text, payload.source)
+  })
+
+  ipcMain.handle('pingo:context-update-memory', (event, payload) => {
+    assertAuthorizedSender(event)
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, error: 'Parâmetro inválido para memória.' }
+    }
+    const active = contextService.getState().activeProfile
+    return contextService.updateMemory(active, payload.id, payload.text)
+  })
+
+  ipcMain.handle('pingo:context-delete-memory', (event, id) => {
+    assertAuthorizedSender(event)
+    const active = contextService.getState().activeProfile
+    return contextService.deleteMemory(active, id)
+  })
+
+  ipcMain.handle('pingo:context-clear-memories', (event) => {
+    assertAuthorizedSender(event)
+    const active = contextService.getState().activeProfile
+    return contextService.clearMemories(active)
+  })
 }
 
 app.whenReady().then(() => {
   const userDataDir = app.getPath('userData')
   stateFilePath = path.join(userDataDir, 'window-state.json')
   visualState = loadVisualState(stateFilePath)
+  contextService = createContextService({
+    baseDir: userDataDir,
+    getEndpoint: () => (chatService ? chatService.getState().config.endpoint : 'http://127.0.0.1:11434'),
+  })
   chatService = createChatService({
     configFilePath: path.join(userDataDir, 'chat-config.json'),
     historyFilePath: path.join(userDataDir, 'chat-history.json'),
+    contextService,
   })
 
   setupApplicationMenu()
@@ -475,6 +569,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   if (chatService) chatService.cancel()
+  if (contextService) contextService.close()
   persistStateNow()
 })
 
