@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import Mascot from './components/Mascot.vue'
 import { mockReply } from './core/mock-reply'
+import { renderMarkdown } from './core/markdown'
+import { playFeedbackSound, type FeedbackSoundKind } from './core/sound-effects'
 import type {
   PingoChatConfig,
   PingoChatEvent,
@@ -9,7 +11,9 @@ import type {
   PingoChatMetrics,
   PingoChatMode,
   PingoChatSource,
+  PingoChatState,
   PingoContextState,
+  PingoConversationSummary,
   PingoDesktopState,
   PingoMcpState,
   PingoProfileId,
@@ -55,7 +59,10 @@ const GREETING_MESSAGE: UiMessage = {
 const hasNativeBridge = typeof window !== 'undefined' && Boolean(window.pingo?.chat)
 
 const expanded = ref(true)
+const chatMode = ref(false)
 const muted = ref(false)
+const soundsEnabled = ref(true)
+const soundVolume = ref(0.55)
 const showSettings = ref(false)
 const settingsTab = ref<SettingsTab>('llm')
 const draft = ref('')
@@ -67,6 +74,10 @@ const canRetry = ref(false)
 const announcement = ref('')
 const dragging = ref(false)
 const messages = ref<UiMessage[]>([{ ...GREETING_MESSAGE }])
+const conversations = ref<PingoConversationSummary[]>([])
+const activeConversationId = ref('')
+const renamingConvId = ref<string | null>(null)
+const renamingConvTitle = ref('')
 
 const chatConfig = ref<PingoChatConfig>({ ...DEFAULT_CONFIG })
 const settingsDraft = ref<PingoChatConfig>({ ...DEFAULT_CONFIG })
@@ -123,7 +134,7 @@ const importExportJson = ref('')
 const discoveringServerId = ref<string | null>(null)
 
 const history = ref<HTMLElement>()
-const composer = ref<HTMLInputElement>()
+const composer = ref<HTMLInputElement | HTMLTextAreaElement>()
 const mascotButton = ref<HTMLButtonElement>()
 
 let localSequence = 1
@@ -460,7 +471,11 @@ async function selectProfile(profile: PingoProfileId) {
     return
   }
   applyContextState(res.state)
-  messages.value = [{ ...GREETING_MESSAGE }]
+  if (window.pingo?.chat) {
+    applyChatState(await window.pingo.chat.getState())
+  } else {
+    messages.value = [{ ...GREETING_MESSAGE }]
+  }
   lastMetrics.value = null
   pendingMemoryDraft.value = null
   const label = profile === 'work' ? 'Profissional' : 'Pessoal'
@@ -612,8 +627,42 @@ function requestSaveMemoryFromChat(text: string) {
   pendingMemoryDraft.value = text.slice(0, 500)
 }
 
-function toggleSettings() {
+function triggerSound(kind: FeedbackSoundKind) {
+  playFeedbackSound(kind, {
+    muted: muted.value,
+    enabled: soundsEnabled.value,
+    volume: soundVolume.value,
+  })
+}
+
+function applyChatState(chatState?: PingoChatState) {
+  if (!chatState) return
+  chatConfig.value = chatState.config
+  settingsDraft.value = { ...chatState.config }
+  lastMetrics.value = chatState.lastMetrics
+  conversations.value = chatState.conversations || []
+  activeConversationId.value = chatState.activeConversationId || ''
+  if (chatState.history.length > 0) {
+    messages.value = chatState.history.map((m) => ({
+      id: m.id,
+      role: m.role,
+      text: m.text,
+      sources: m.sources,
+    }))
+  } else {
+    messages.value = [{ ...GREETING_MESSAGE }]
+  }
+}
+
+async function toggleSettings() {
   showSettings.value = !showSettings.value
+  if (window.pingo?.setSettingsOpen) {
+    try {
+      await window.pingo.setSettingsOpen(showSettings.value)
+    } catch {
+      // ignora erro de resize
+    }
+  }
   if (showSettings.value) {
     syncSettingsDraft()
     void refreshMcpState()
@@ -622,6 +671,97 @@ function toggleSettings() {
       composer.value?.focus()
       scrollToEnd()
     })
+  }
+}
+
+async function toggleChatMode() {
+  const next = !chatMode.value
+  if (showSettings.value) {
+    showSettings.value = false
+  }
+  try {
+    if (window.pingo?.setChatMode) {
+      const updated = await window.pingo.setChatMode(next)
+      await applyDesktopState(updated)
+    } else {
+      chatMode.value = next
+      if (next) expanded.value = true
+    }
+    await nextTick()
+    composer.value?.focus()
+    scrollToEnd()
+    announce(next ? 'Modo Chat ativado.' : 'Modo Companheiro ativado.')
+  } catch {
+    error.value = 'Não consegui alternar o Modo Chat.'
+  }
+}
+
+async function updateSoundPrefs(patch: { soundsEnabled?: boolean; soundVolume?: number }) {
+  if (typeof patch.soundsEnabled === 'boolean') soundsEnabled.value = patch.soundsEnabled
+  if (typeof patch.soundVolume === 'number') soundVolume.value = patch.soundVolume
+  if (window.pingo?.setSoundPrefs) {
+    try {
+      const updated = await window.pingo.setSoundPrefs(patch)
+      soundsEnabled.value = updated.soundsEnabled
+      soundVolume.value = updated.soundVolume
+    } catch {
+      // mantém estado local
+    }
+  }
+}
+
+async function createNewConversation() {
+  error.value = ''
+  canRetry.value = false
+  pendingToolConfirm.value = null
+  pendingMemoryDraft.value = null
+  if (window.pingo?.chat) {
+    const res = await window.pingo.chat.createConversation()
+    if (res.ok && res.state) {
+      applyChatState(res.state)
+      if (showSettings.value) await toggleSettings()
+      await nextTick()
+      composer.value?.focus()
+    }
+    return
+  }
+  messages.value = [{ ...GREETING_MESSAGE }]
+}
+
+async function switchConversation(conversationId: string) {
+  if (!window.pingo?.chat || !conversationId || conversationId === activeConversationId.value) return
+  error.value = ''
+  canRetry.value = false
+  pendingToolConfirm.value = null
+  const res = await window.pingo.chat.selectConversation(conversationId)
+  if (res.ok && res.state) {
+    applyChatState(res.state)
+    if (showSettings.value) await toggleSettings()
+    await nextTick()
+    scrollToEnd()
+  }
+}
+
+function startRenameConversation(conv: PingoConversationSummary) {
+  renamingConvId.value = conv.id
+  renamingConvTitle.value = conv.title
+}
+
+async function commitRenameConversation() {
+  if (!window.pingo?.chat || !renamingConvId.value) return
+  const res = await window.pingo.chat.renameConversation(renamingConvId.value, renamingConvTitle.value)
+  if (res.ok && res.state) {
+    applyChatState(res.state)
+  }
+  renamingConvId.value = null
+  renamingConvTitle.value = ''
+}
+
+async function removeConversation(conversationId: string) {
+  if (!window.pingo?.chat) return
+  const res = await window.pingo.chat.deleteConversation(conversationId)
+  if (res.ok && res.state) {
+    applyChatState(res.state)
   }
 }
 
@@ -707,9 +847,12 @@ async function clearConversation() {
     replyTimer = undefined
   }
   if (window.pingo?.chat) {
-    await window.pingo.chat.clearHistory()
+    const res = await window.pingo.chat.clearHistory()
+    if (res.state) applyChatState(res.state)
+    else messages.value = [{ ...GREETING_MESSAGE }]
+  } else {
+    messages.value = [{ ...GREETING_MESSAGE }]
   }
-  messages.value = [{ ...GREETING_MESSAGE }]
   lastMetrics.value = null
   mood.value = 'idle'
   settingsSaved.value = 'Conversa limpa.'
@@ -720,7 +863,10 @@ async function applyDesktopState(nextState: PingoDesktopState) {
   const wasExpanded = expanded.value
   const wasMuted = muted.value
   expanded.value = nextState.expanded
+  chatMode.value = Boolean(nextState.chatMode)
   muted.value = nextState.muted
+  if (typeof nextState.soundsEnabled === 'boolean') soundsEnabled.value = nextState.soundsEnabled
+  if (typeof nextState.soundVolume === 'number') soundVolume.value = nextState.soundVolume
   if (wasExpanded !== nextState.expanded) {
     await nextTick()
     if (nextState.expanded) {
@@ -745,7 +891,10 @@ async function setExpanded(next: boolean) {
     } else {
       await applyDesktopState({
         expanded: next,
+        chatMode: chatMode.value,
         muted: muted.value,
+        soundsEnabled: soundsEnabled.value,
+        soundVolume: soundVolume.value,
         shortcut: '',
         shortcutActive: false,
       })
@@ -877,6 +1026,7 @@ function handleChatEvent(event: PingoChatEvent) {
       args: event.args,
       summary: event.summary,
     }
+    triggerSound('notify')
     scrollToEnd()
     return
   }
@@ -918,6 +1068,7 @@ function handleChatEvent(event: PingoChatEvent) {
     canRetry.value = false
     error.value = ''
     errorCode.value = ''
+    triggerSound('receive')
     scrollToEnd()
     scheduleIdleMood()
     return
@@ -945,6 +1096,7 @@ function handleChatEvent(event: PingoChatEvent) {
     errorCode.value = event.code
     canRetry.value = true
     mood.value = 'error'
+    triggerSound('error')
     if (event.code === 'OLLAMA_UNAVAILABLE' || event.code === 'MODEL_NOT_FOUND') {
       void refreshHealth()
     }
@@ -986,13 +1138,17 @@ async function send(retry = false) {
   if (window.pingo?.chat) {
     busy.value = true
     mood.value = 'thinking'
-    if (!retry) draft.value = ''
+    if (!retry) {
+      draft.value = ''
+      triggerSound('send')
+    }
     try {
       const result = await window.pingo.chat.send(retry ? { retry: true } : { text })
       if (!result.ok || !result.requestId || !result.assistantMessageId) {
         busy.value = false
         mood.value = 'error'
         error.value = result.error || 'Não consegui enviar sua mensagem.'
+        triggerSound('error')
         return
       }
       if (!retry && result.userMessage) {
@@ -1001,6 +1157,13 @@ async function send(retry = false) {
           role: 'user',
           text: result.userMessage.text,
         })
+        if (result.conversationTitle) {
+          const cur = conversations.value.find((c) => c.id === activeConversationId.value)
+          if (cur) {
+            cur.title = result.conversationTitle
+            cur.messageCount += 1
+          }
+        }
       }
       activeRequestId.value = result.requestId
       streamingMessageId.value = result.assistantMessageId
@@ -1010,6 +1173,7 @@ async function send(retry = false) {
       mood.value = 'error'
       error.value = 'Falha ao comunicar com o processo principal.'
       canRetry.value = true
+      triggerSound('error')
     }
     return
   }
@@ -1018,6 +1182,7 @@ async function send(retry = false) {
   if (!retry) {
     messages.value.push({ id: `local-${localSequence++}`, role: 'user', text })
     draft.value = ''
+    triggerSound('send')
   }
   const lastUser = [...messages.value].reverse().find((m) => m.role === 'user')
   busy.value = true
@@ -1032,9 +1197,17 @@ async function send(retry = false) {
     })
     busy.value = false
     mood.value = 'happy'
+    triggerSound('receive')
     scrollToEnd()
     scheduleIdleMood()
   }, 420)
+}
+
+function onComposerKeyDown(event: KeyboardEvent) {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault()
+    void send(false)
+  }
 }
 
 onMounted(async () => {
@@ -1049,24 +1222,16 @@ onMounted(async () => {
     try {
       const initial = await window.pingo.getState()
       expanded.value = initial.expanded
+      chatMode.value = Boolean(initial.chatMode)
       muted.value = initial.muted
+      if (typeof initial.soundsEnabled === 'boolean') soundsEnabled.value = initial.soundsEnabled
+      if (typeof initial.soundVolume === 'number') soundVolume.value = initial.soundVolume
     } catch {
       // Preserva estado padrão local caso o estado inicial falhe
     }
     if (window.pingo.chat) {
       try {
-        const chatState = await window.pingo.chat.getState()
-        chatConfig.value = chatState.config
-        settingsDraft.value = { ...chatState.config }
-        lastMetrics.value = chatState.lastMetrics
-        if (chatState.history.length > 0) {
-          messages.value = chatState.history.map((m) => ({
-            id: m.id,
-            role: m.role,
-            text: m.text,
-            sources: m.sources,
-          }))
-        }
+        applyChatState(await window.pingo.chat.getState())
         await refreshHealth()
       } catch {
         // Mantém fallback local
@@ -1087,6 +1252,7 @@ onMounted(async () => {
           reminders: mcpState.value.reminders.filter((r) => r.id !== reminder.id),
         }
         void refreshMcpState()
+        triggerSound('notify')
         if (!muted.value) {
           announce(`Lembrete: ${reminder.title}`)
         }
@@ -1113,12 +1279,32 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="desktop" :class="{ 'desktop--compact': !expanded }">
+  <main class="desktop" :class="{ 'desktop--compact': !expanded && !chatMode, 'desktop--chat-mode': chatMode }">
     <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ announcement }}</div>
-    <section v-if="expanded" class="panel" aria-label="Conversa com Pingo">
+    <section v-if="expanded || chatMode" class="panel" :class="{ 'panel--chat-mode': chatMode }" aria-label="Conversa com Pingo">
       <header class="panel__header drag">
         <div class="brand"><span class="brand__dot" aria-hidden="true"></span><strong>pingo.</strong></div>
         <div class="panel__actions no-drag">
+          <button
+            class="icon-button icon-button--small"
+            :class="{ 'icon-button--active': chatMode }"
+            type="button"
+            :aria-pressed="chatMode"
+            :aria-label="chatMode ? 'Voltar ao modo companheiro' : 'Abrir Modo Chat'"
+            :title="chatMode ? 'Voltar ao modo companheiro flutuante' : 'Abrir Modo Chat amplo'"
+            @click="toggleChatMode"
+          >
+            <svg v-if="!chatMode" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <line x1="9" y1="3" x2="9" y2="21" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="4 14 10 14 10 20" />
+              <polyline points="20 10 14 10 14 4" />
+              <line x1="14" y1="10" x2="21" y2="3" />
+              <line x1="3" y1="21" x2="10" y2="14" />
+            </svg>
+          </button>
           <button
             class="icon-button icon-button--small"
             :class="{ 'icon-button--active': showSettings }"
@@ -1309,8 +1495,33 @@ onBeforeUnmount(() => {
 
           <label class="settings__checkbox">
             <input v-model="settingsDraft.persistHistory" type="checkbox" :disabled="!hasNativeBridge" />
-            <span>Salvar histórico localmente neste Mac</span>
+            <span>Salvar histórico e conversas localmente neste Mac</span>
           </label>
+
+          <div class="settings__field">
+            <span class="settings__label">Sons de feedback (respeitam modo silencioso)</span>
+            <label class="settings__checkbox">
+              <input
+                type="checkbox"
+                :checked="soundsEnabled"
+                @change="updateSoundPrefs({ soundsEnabled: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>Ativar sons sutis de envio, resposta e avisos</span>
+            </label>
+            <div v-if="soundsEnabled" class="inline-row">
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                :value="soundVolume"
+                aria-label="Volume dos sons"
+                class="volume-slider"
+                @input="updateSoundPrefs({ soundVolume: Number(($event.target as HTMLInputElement).value) })"
+              />
+              <button type="button" class="secondary-btn" @click="triggerSound('receive')">Testar som</button>
+            </div>
+          </div>
 
           <div class="settings__actions">
             <button type="button" class="send" :disabled="!hasNativeBridge" @click="saveSettings">Salvar</button>
@@ -1711,119 +1922,187 @@ onBeforeUnmount(() => {
         </template>
       </section>
 
-      <template v-else>
-        <div ref="history" class="history" role="log" aria-live="polite" aria-label="Mensagens">
-          <div v-for="message in messages" :key="message.id" class="message" :class="'message--' + message.role">
-            <div class="message__top">
-              <span class="message__author">{{ message.role === 'assistant' ? 'Pingo' : 'Você' }}</span>
+      <div v-else class="workspace" :class="{ 'workspace--chat-mode': chatMode }">
+        <aside v-if="chatMode" class="sidebar" aria-label="Conversas">
+          <button type="button" class="send sidebar__new" @click="createNewConversation">+ Nova conversa</button>
+          <div class="sidebar__list">
+            <div
+              v-for="conv in conversations"
+              :key="conv.id"
+              class="conv-item"
+              :class="{ 'conv-item--active': conv.id === activeConversationId }"
+            >
+              <template v-if="renamingConvId === conv.id">
+                <input
+                  v-model="renamingConvTitle"
+                  class="settings__input"
+                  maxlength="60"
+                  @keydown.enter.prevent="commitRenameConversation"
+                  @keydown.esc.prevent="renamingConvId = null"
+                />
+                <div class="memory-item__actions">
+                  <button type="button" class="inline-btn" @click="commitRenameConversation">OK</button>
+                  <button type="button" class="inline-btn" @click="renamingConvId = null">Cancelar</button>
+                </div>
+              </template>
+              <template v-else>
+                <button type="button" class="conv-item__select" @click="switchConversation(conv.id)">
+                  <span class="conv-item__title">{{ conv.title }}</span>
+                  <span class="conv-item__meta">{{ conv.messageCount }} msg</span>
+                </button>
+                <div class="conv-item__actions">
+                  <button type="button" class="conv-item__icon" title="Renomear" @click="startRenameConversation(conv)">✎</button>
+                  <button type="button" class="conv-item__icon" title="Excluir conversa" @click="removeConversation(conv.id)">×</button>
+                </div>
+              </template>
+            </div>
+          </div>
+        </aside>
+
+        <div class="chat-area">
+          <div v-if="!chatMode && hasNativeBridge && conversations.length > 0" class="conv-strip">
+            <select
+              class="conv-strip__select"
+              aria-label="Selecionar conversa"
+              :value="activeConversationId"
+              @change="switchConversation(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="conv in conversations" :key="conv.id" :value="conv.id">{{ conv.title }}</option>
+            </select>
+            <button type="button" class="inline-btn" title="Nova conversa" @click="createNewConversation">+ Nova</button>
+          </div>
+
+          <div ref="history" class="history" role="log" aria-live="polite" aria-label="Mensagens">
+            <div v-for="message in messages" :key="message.id" class="message" :class="'message--' + message.role">
+              <div class="message__top">
+                <span class="message__author">{{ message.role === 'assistant' ? 'Pingo' : 'Você' }}</span>
+                <button
+                  v-if="hasNativeBridge && message.role === 'user'"
+                  type="button"
+                  class="message__remember"
+                  title="Anotar como memória autorizada"
+                  @click="requestSaveMemoryFromChat(message.text)"
+                >
+                  Lembrar
+                </button>
+              </div>
+              <div
+                v-if="message.role === 'assistant'"
+                class="message__markdown"
+                v-html="renderMarkdown(message.text)"
+              />
+              <p v-else>{{ message.text }}</p>
+              <div v-if="(message.sources && message.sources.length > 0) || (message.toolsUsed && message.toolsUsed.length > 0)" class="sources" aria-label="Fontes e ferramentas utilizadas">
+                <span
+                  v-for="(src, idx) in message.sources || []"
+                  :key="`s-${idx}`"
+                  class="source-pill"
+                  :class="{ 'source-pill--external': src.kind === 'external' }"
+                >
+                  {{
+                    src.kind === 'memory'
+                      ? `Memória (${src.section})`
+                      : src.kind === 'external'
+                        ? `Fonte: ${src.file} · ${src.section}`
+                        : `${src.file} § ${src.section}`
+                  }}
+                </span>
+                <span v-for="tool in message.toolsUsed || []" :key="`t-${tool}`" class="source-pill source-pill--tool">
+                  MCP: {{ tool }}
+                </span>
+              </div>
+            </div>
+            <p v-if="activeToolNotice" class="thinking" role="status">{{ activeToolNotice }}</p>
+            <p v-else-if="busy && !messages.some((m) => m.id === streamingMessageId)" class="thinking" role="status">
+              Pensando…
+            </p>
+          </div>
+          <div v-if="firedReminderNotice" class="memory-confirm" role="status">
+            <span class="settings__label">Lembrete disparado</span>
+            <p class="memory-item__text">{{ firedReminderNotice.title }} ({{ firedReminderNotice.dueAtFormatted }})</p>
+            <div class="error-box__actions">
+              <button type="button" class="inline-btn" @click="firedReminderNotice = null">Fechar</button>
+            </div>
+          </div>
+          <div v-if="pendingToolConfirm" class="memory-confirm" role="alertdialog" aria-label="Confirmar ação de ferramenta">
+            <span class="settings__label">Confirmar ação ({{ pendingToolConfirm.toolName }})</span>
+            <p class="memory-item__text">{{ pendingToolConfirm.summary }}</p>
+            <code class="tool-args">{{ JSON.stringify(pendingToolConfirm.args) }}</code>
+            <div class="error-box__actions">
+              <button type="button" class="inline-btn inline-btn--primary" @click="respondToolConfirmation(true)">
+                Aprovar
+              </button>
+              <button type="button" class="inline-btn" @click="respondToolConfirmation(false)">Recusar</button>
+            </div>
+          </div>
+          <div v-if="pendingMemoryDraft !== null" class="memory-confirm" role="region" aria-label="Confirmar memória">
+            <span class="settings__label">Autorizar nova memória ({{ contextState.activeProfile === 'work' ? 'Profissional' : 'Pessoal' }})</span>
+            <input v-model="pendingMemoryDraft" class="settings__input" maxlength="500" />
+            <div class="error-box__actions">
               <button
-                v-if="hasNativeBridge && message.role === 'user'"
                 type="button"
-                class="message__remember"
-                title="Anotar como memória autorizada"
-                @click="requestSaveMemoryFromChat(message.text)"
+                class="inline-btn inline-btn--primary"
+                @click="saveNewMemory(pendingMemoryDraft || '', 'chat')"
               >
-                Lembrar
+                Confirmar memória
+              </button>
+              <button type="button" class="inline-btn" @click="pendingMemoryDraft = null">Cancelar</button>
+            </div>
+          </div>
+          <form class="composer" @submit.prevent="send(false)">
+            <textarea
+              v-if="chatMode"
+              ref="composer"
+              v-model="draft"
+              rows="2"
+              maxlength="4000"
+              placeholder="Fale com o Pingo… (Enter envia · Shift+Enter quebra linha)"
+              aria-label="Sua mensagem"
+              :disabled="busy"
+              @keydown="onComposerKeyDown"
+            />
+            <input
+              v-else
+              ref="composer"
+              v-model="draft"
+              maxlength="4000"
+              placeholder="Fale com o Pingo…"
+              aria-label="Sua mensagem"
+              autocomplete="off"
+              :disabled="busy"
+            />
+            <button v-if="busy" type="button" class="stop" @click="cancelGeneration">Parar</button>
+            <button v-else type="submit" class="send" :disabled="!draft.trim()">Enviar</button>
+          </form>
+          <div v-if="error" class="error-box" role="alert">
+            <p class="error">{{ error }}</p>
+            <div class="error-box__actions">
+              <button v-if="canRetry" type="button" class="inline-btn" @click="send(true)">Tentar novamente</button>
+              <button
+                v-if="hasNativeBridge && (errorCode === 'OLLAMA_UNAVAILABLE' || errorCode === 'MODEL_NOT_FOUND')"
+                type="button"
+                class="inline-btn"
+                @click="toggleSettings"
+              >
+                Configurar
+              </button>
+              <button
+                v-if="hasNativeBridge && (errorCode === 'OLLAMA_UNAVAILABLE' || errorCode === 'MODEL_NOT_FOUND')"
+                type="button"
+                class="inline-btn"
+                @click="switchModeQuick('demo')"
+              >
+                Usar modo demo
               </button>
             </div>
-            <p>{{ message.text }}</p>
-            <div v-if="(message.sources && message.sources.length > 0) || (message.toolsUsed && message.toolsUsed.length > 0)" class="sources" aria-label="Fontes e ferramentas utilizadas">
-              <span
-                v-for="(src, idx) in message.sources || []"
-                :key="`s-${idx}`"
-                class="source-pill"
-                :class="{ 'source-pill--external': src.kind === 'external' }"
-              >
-                {{
-                  src.kind === 'memory'
-                    ? `Memória (${src.section})`
-                    : src.kind === 'external'
-                      ? `Fonte: ${src.file} · ${src.section}`
-                      : `${src.file} § ${src.section}`
-                }}
-              </span>
-              <span v-for="tool in message.toolsUsed || []" :key="`t-${tool}`" class="source-pill source-pill--tool">
-                MCP: {{ tool }}
-              </span>
-            </div>
-          </div>
-          <p v-if="activeToolNotice" class="thinking" role="status">{{ activeToolNotice }}</p>
-          <p v-else-if="busy && !messages.some((m) => m.id === streamingMessageId)" class="thinking" role="status">
-            Pensando…
-          </p>
-        </div>
-        <div v-if="firedReminderNotice" class="memory-confirm" role="status">
-          <span class="settings__label">Lembrete disparado</span>
-          <p class="memory-item__text">{{ firedReminderNotice.title }} ({{ firedReminderNotice.dueAtFormatted }})</p>
-          <div class="error-box__actions">
-            <button type="button" class="inline-btn" @click="firedReminderNotice = null">Fechar</button>
           </div>
         </div>
-        <div v-if="pendingToolConfirm" class="memory-confirm" role="alertdialog" aria-label="Confirmar ação de ferramenta">
-          <span class="settings__label">Confirmar ação ({{ pendingToolConfirm.toolName }})</span>
-          <p class="memory-item__text">{{ pendingToolConfirm.summary }}</p>
-          <code class="tool-args">{{ JSON.stringify(pendingToolConfirm.args) }}</code>
-          <div class="error-box__actions">
-            <button type="button" class="inline-btn inline-btn--primary" @click="respondToolConfirmation(true)">
-              Aprovar
-            </button>
-            <button type="button" class="inline-btn" @click="respondToolConfirmation(false)">Recusar</button>
-          </div>
-        </div>
-        <div v-if="pendingMemoryDraft !== null" class="memory-confirm" role="region" aria-label="Confirmar memória">
-          <span class="settings__label">Autorizar nova memória ({{ contextState.activeProfile === 'work' ? 'Profissional' : 'Pessoal' }})</span>
-          <input v-model="pendingMemoryDraft" class="settings__input" maxlength="500" />
-          <div class="error-box__actions">
-            <button
-              type="button"
-              class="inline-btn inline-btn--primary"
-              @click="saveNewMemory(pendingMemoryDraft || '', 'chat')"
-            >
-              Confirmar memória
-            </button>
-            <button type="button" class="inline-btn" @click="pendingMemoryDraft = null">Cancelar</button>
-          </div>
-        </div>
-        <form class="composer" @submit.prevent="send(false)">
-          <input
-            ref="composer"
-            v-model="draft"
-            maxlength="4000"
-            placeholder="Fale com o Pingo…"
-            aria-label="Sua mensagem"
-            autocomplete="off"
-            :disabled="busy"
-          />
-          <button v-if="busy" type="button" class="stop" @click="cancelGeneration">Parar</button>
-          <button v-else type="submit" class="send" :disabled="!draft.trim()">Enviar</button>
-        </form>
-        <div v-if="error" class="error-box" role="alert">
-          <p class="error">{{ error }}</p>
-          <div class="error-box__actions">
-            <button v-if="canRetry" type="button" class="inline-btn" @click="send(true)">Tentar novamente</button>
-            <button
-              v-if="hasNativeBridge && (errorCode === 'OLLAMA_UNAVAILABLE' || errorCode === 'MODEL_NOT_FOUND')"
-              type="button"
-              class="inline-btn"
-              @click="toggleSettings"
-            >
-              Configurar
-            </button>
-            <button
-              v-if="hasNativeBridge && (errorCode === 'OLLAMA_UNAVAILABLE' || errorCode === 'MODEL_NOT_FOUND')"
-              type="button"
-              class="inline-btn"
-              @click="switchModeQuick('demo')"
-            >
-              Usar modo demo
-            </button>
-          </div>
-        </div>
-      </template>
+      </div>
 
       <footer class="panel__footer">{{ footerText }}</footer>
     </section>
     <button
+      v-if="!chatMode"
       ref="mascotButton"
       class="mascot-button no-drag"
       :class="{ 'mascot-button--dragging': dragging }"

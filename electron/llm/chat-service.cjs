@@ -1,4 +1,6 @@
 const crypto = require('node:crypto')
+const fs = require('node:fs')
+const path = require('node:path')
 const {
   MAX_HISTORY_MESSAGES,
   MAX_MESSAGE_LENGTH,
@@ -6,14 +8,51 @@ const {
   deleteFileIfExists,
   loadChatConfig,
   loadChatHistory,
+  sanitizeHistory,
   saveChatConfig,
-  saveChatHistory,
   validateChatConfigPatch,
 } = require('./config.cjs')
 const { buildPromptMessages } = require('./context.cjs')
 const { createDemoProvider, createOllamaProvider } = require('./providers.cjs')
 
 const MAX_TOOL_ITERATIONS = 3
+const MAX_CONVERSATIONS_PER_PROFILE = 30
+const DEFAULT_CONVERSATION_TITLE = 'Nova conversa'
+
+function deriveConversationTitle(text) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!clean) return DEFAULT_CONVERSATION_TITLE
+  return clean.length > 42 ? `${clean.slice(0, 41)}…` : clean
+}
+
+function makeEmptyConversation(title = DEFAULT_CONVERSATION_TITLE) {
+  const now = Date.now()
+  return {
+    id: crypto.randomUUID().slice(0, 10),
+    title: String(title || DEFAULT_CONVERSATION_TITLE).trim().slice(0, 60) || DEFAULT_CONVERSATION_TITLE,
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+  }
+}
+
+function sanitizeConversationList(raw) {
+  if (!Array.isArray(raw)) return []
+  const valid = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 48) : crypto.randomUUID().slice(0, 10)
+    const title =
+      typeof item.title === 'string' && item.title.trim()
+        ? item.title.trim().slice(0, 60)
+        : DEFAULT_CONVERSATION_TITLE
+    const createdAt = typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : Date.now()
+    const updatedAt = typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : createdAt
+    const messages = sanitizeHistory(item.messages)
+    valid.push({ id, title, createdAt, updatedAt, messages })
+  }
+  return valid.slice(0, MAX_CONVERSATIONS_PER_PROFILE)
+}
 
 function createChatService(options = {}) {
   const configFilePath = options.configFilePath || null
@@ -24,10 +63,71 @@ function createChatService(options = {}) {
   const providerFactory = options.providerFactory || defaultProviderFactory
 
   let config = configFilePath ? loadChatConfig(configFilePath) : loadChatConfig('')
-  let history = config.persistHistory && historyFilePath ? loadChatHistory(historyFilePath) : []
+  let activeProfile =
+    contextService && typeof contextService.getState === 'function'
+      ? contextService.getState().activeProfile || 'personal'
+      : 'personal'
+
+  const conversationsByProfile = {
+    personal: [makeEmptyConversation()],
+    work: [makeEmptyConversation()],
+  }
+  const activeConversationIdByProfile = {
+    personal: conversationsByProfile.personal[0].id,
+    work: conversationsByProfile.work[0].id,
+  }
+
   let lastMetrics = null
   let activeRequest = null
   const pendingConfirmations = new Map()
+
+  function loadPersistedConversations() {
+    if (!config.persistHistory || !historyFilePath) return
+    try {
+      const raw = JSON.parse(fs.readFileSync(historyFilePath, 'utf8'))
+      if (raw && typeof raw === 'object' && !Array.isArray(raw) && raw.version === 2 && raw.profiles) {
+        for (const prof of ['personal', 'work']) {
+          const list = sanitizeConversationList(raw.profiles[prof])
+          if (list.length > 0) {
+            conversationsByProfile[prof] = list
+            activeConversationIdByProfile[prof] = list[0].id
+          }
+        }
+        return
+      }
+      // Migração transparente do formato legado (array simples de mensagens)
+      const legacy = loadChatHistory(historyFilePath)
+      if (legacy.length > 0) {
+        const firstUser = legacy.find((m) => m.role === 'user')
+        const migrated = makeEmptyConversation(firstUser ? deriveConversationTitle(firstUser.text) : DEFAULT_CONVERSATION_TITLE)
+        migrated.messages = legacy
+        conversationsByProfile.personal = [migrated]
+        activeConversationIdByProfile.personal = migrated.id
+      }
+    } catch {
+      // mantém estado inicial limpo
+    }
+  }
+
+  loadPersistedConversations()
+
+  function getActiveConversations() {
+    if (!conversationsByProfile[activeProfile] || conversationsByProfile[activeProfile].length === 0) {
+      const fresh = makeEmptyConversation()
+      conversationsByProfile[activeProfile] = [fresh]
+      activeConversationIdByProfile[activeProfile] = fresh.id
+    }
+    return conversationsByProfile[activeProfile]
+  }
+
+  function getActiveConversation() {
+    const list = getActiveConversations()
+    const currentId = activeConversationIdByProfile[activeProfile]
+    const found = list.find((c) => c.id === currentId)
+    if (found) return found
+    activeConversationIdByProfile[activeProfile] = list[0].id
+    return list[0]
+  }
 
   function defaultProviderFactory(currentConfig) {
     if (currentConfig.mode === 'demo') {
@@ -42,17 +142,37 @@ function createChatService(options = {}) {
     })
   }
 
-  function persistHistoryIfEnabled() {
-    if (!historyFilePath) return
-    if (config.persistHistory) {
-      saveChatHistory(historyFilePath, history)
+  function persistConversationsIfEnabled() {
+    if (!historyFilePath || !config.persistHistory) return
+    const dir = path.dirname(historyFilePath)
+    fs.mkdirSync(dir, { recursive: true })
+    const tempPath = `${historyFilePath}.tmp`
+    const payload = {
+      version: 2,
+      profiles: {
+        personal: conversationsByProfile.personal,
+        work: conversationsByProfile.work,
+      },
     }
+    fs.writeFileSync(tempPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+    fs.renameSync(tempPath, historyFilePath)
   }
 
   function getState() {
+    const list = getActiveConversations()
+    const current = getActiveConversation()
     return {
       config: { ...config },
-      history: history.map((msg) => ({ ...msg })),
+      activeProfile,
+      activeConversationId: current.id,
+      conversations: list.map((c) => ({
+        id: c.id,
+        title: c.title,
+        createdAt: c.createdAt,
+        updatedAt: c.updatedAt,
+        messageCount: c.messages.length,
+      })),
+      history: current.messages.map((msg) => ({ ...msg })),
       busy: activeRequest !== null,
       lastMetrics: lastMetrics ? { ...lastMetrics } : null,
     }
@@ -71,7 +191,7 @@ function createChatService(options = {}) {
       if (prevPersist && !config.persistHistory) {
         deleteFileIfExists(historyFilePath)
       } else if (!prevPersist && config.persistHistory) {
-        saveChatHistory(historyFilePath, history)
+        persistConversationsIfEnabled()
       }
     }
 
@@ -106,14 +226,100 @@ function createChatService(options = {}) {
     return { ok: true, cancelled: true }
   }
 
+  function setProfile(profile) {
+    if (profile !== 'personal' && profile !== 'work') {
+      return { ok: false, error: 'Perfil inválido.' }
+    }
+    if (profile === activeProfile) return { ok: true, state: getState() }
+    cancel()
+    activeProfile = profile
+    lastMetrics = null
+    return { ok: true, state: getState() }
+  }
+
+  function createConversation(title) {
+    cancel()
+    const list = getActiveConversations()
+    const fresh = makeEmptyConversation(title)
+    conversationsByProfile[activeProfile] = [fresh, ...list].slice(0, MAX_CONVERSATIONS_PER_PROFILE)
+    activeConversationIdByProfile[activeProfile] = fresh.id
+    lastMetrics = null
+    persistConversationsIfEnabled()
+    return { ok: true, state: getState() }
+  }
+
+  function selectConversation(conversationId) {
+    if (typeof conversationId !== 'string' || !conversationId.trim()) {
+      return { ok: false, error: 'Conversa inválida.' }
+    }
+    const list = getActiveConversations()
+    const target = list.find((c) => c.id === conversationId.trim())
+    if (!target) return { ok: false, error: 'Conversa não encontrada.' }
+    if (target.id !== activeConversationIdByProfile[activeProfile]) {
+      cancel()
+      activeConversationIdByProfile[activeProfile] = target.id
+      lastMetrics = null
+    }
+    return { ok: true, state: getState() }
+  }
+
+  function renameConversation(conversationId, title) {
+    if (typeof conversationId !== 'string' || !conversationId.trim()) {
+      return { ok: false, error: 'Conversa inválida.' }
+    }
+    const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 60) : ''
+    if (!cleanTitle) return { ok: false, error: 'Título não pode ficar vazio.' }
+    const list = getActiveConversations()
+    const target = list.find((c) => c.id === conversationId.trim())
+    if (!target) return { ok: false, error: 'Conversa não encontrada.' }
+    target.title = cleanTitle
+    target.updatedAt = Date.now()
+    persistConversationsIfEnabled()
+    return { ok: true, state: getState() }
+  }
+
+  function deleteConversation(conversationId) {
+    if (typeof conversationId !== 'string' || !conversationId.trim()) {
+      return { ok: false, error: 'Conversa inválida.' }
+    }
+    const list = getActiveConversations()
+    const remaining = list.filter((c) => c.id !== conversationId.trim())
+    if (remaining.length === list.length) {
+      return { ok: false, error: 'Conversa não encontrada.' }
+    }
+    if (activeConversationIdByProfile[activeProfile] === conversationId.trim()) {
+      cancel()
+      lastMetrics = null
+    }
+    if (remaining.length === 0) {
+      const fresh = makeEmptyConversation()
+      conversationsByProfile[activeProfile] = [fresh]
+      activeConversationIdByProfile[activeProfile] = fresh.id
+    } else {
+      conversationsByProfile[activeProfile] = remaining
+      if (!remaining.some((c) => c.id === activeConversationIdByProfile[activeProfile])) {
+        activeConversationIdByProfile[activeProfile] = remaining[0].id
+      }
+    }
+    persistConversationsIfEnabled()
+    return { ok: true, state: getState() }
+  }
+
   function clearHistory() {
     cancel()
-    history = []
+    const current = getActiveConversation()
+    current.messages = []
+    current.title = DEFAULT_CONVERSATION_TITLE
+    current.updatedAt = Date.now()
     lastMetrics = null
+    const allEmpty = ['personal', 'work'].every((p) =>
+      conversationsByProfile[p].every((c) => c.messages.length === 0),
+    )
     if (historyFilePath) {
-      deleteFileIfExists(historyFilePath)
+      if (allEmpty) deleteFileIfExists(historyFilePath)
+      else persistConversationsIfEnabled()
     }
-    return { ok: true }
+    return { ok: true, state: getState() }
   }
 
   function sendMessage(payload, onEvent) {
@@ -125,11 +331,12 @@ function createChatService(options = {}) {
       }
     }
 
+    const conversation = getActiveConversation()
     const isRetry = Boolean(payload && typeof payload === 'object' && payload.retry === true)
     let userMessage
 
     if (isRetry) {
-      const last = history[history.length - 1]
+      const last = conversation.messages[conversation.messages.length - 1]
       if (!last || last.role !== 'user') {
         return {
           ok: false,
@@ -160,15 +367,19 @@ function createChatService(options = {}) {
         text,
         createdAt: Date.now(),
       }
-      history = [...history, userMessage].slice(-MAX_HISTORY_MESSAGES)
-      persistHistoryIfEnabled()
+      if (conversation.messages.length === 0 && conversation.title === DEFAULT_CONVERSATION_TITLE) {
+        conversation.title = deriveConversationTitle(text)
+      }
+      conversation.messages = [...conversation.messages, userMessage].slice(-MAX_HISTORY_MESSAGES)
+      conversation.updatedAt = Date.now()
+      persistConversationsIfEnabled()
     }
 
     const requestId = crypto.randomUUID()
     const assistantMessageId = crypto.randomUUID()
     const controller = new AbortController()
     const snapshotConfig = { ...config }
-    const snapshotHistory = history.map((m) => ({ ...m }))
+    const snapshotHistory = conversation.messages.map((m) => ({ ...m }))
 
     const provider = providerFactory(snapshotConfig)
 
@@ -234,8 +445,8 @@ function createChatService(options = {}) {
               turnMetrics = event.metrics || null
             } else if (event.type === 'error') {
               if (event.code === 'ABORTED' && accumulated.trim()) {
-                history = [
-                  ...history,
+                conversation.messages = [
+                  ...conversation.messages,
                   {
                     id: assistantMessageId,
                     role: 'assistant',
@@ -243,7 +454,8 @@ function createChatService(options = {}) {
                     createdAt: Date.now(),
                   },
                 ].slice(-MAX_HISTORY_MESSAGES)
-                persistHistoryIfEnabled()
+                conversation.updatedAt = Date.now()
+                persistConversationsIfEnabled()
               }
               if (typeof onEvent === 'function') {
                 onEvent({
@@ -309,7 +521,9 @@ function createChatService(options = {}) {
               if (isExternal && toolResult.data?.source) {
                 const sectionLabel =
                   toolResult.data.marketTimeFormatted ||
-                  (toolResult.data.location ? `${toolResult.data.location} (${toolResult.data.timezone || 'local'})` : toolResult.data.timezone || 'Ao vivo')
+                  (toolResult.data.location
+                    ? `${toolResult.data.location} (${toolResult.data.timezone || 'local'})`
+                    : toolResult.data.timezone || 'Ao vivo')
                 retrievedSources.push({
                   kind: 'external',
                   file: String(toolResult.data.source),
@@ -354,8 +568,9 @@ function createChatService(options = {}) {
           if (retrievedSources.length > 0) {
             entry.sources = retrievedSources
           }
-          history = [...history, entry].slice(-MAX_HISTORY_MESSAGES)
-          persistHistoryIfEnabled()
+          conversation.messages = [...conversation.messages, entry].slice(-MAX_HISTORY_MESSAGES)
+          conversation.updatedAt = Date.now()
+          persistConversationsIfEnabled()
         }
         lastMetrics = finalMetrics
         if (typeof onEvent === 'function') {
@@ -392,6 +607,7 @@ function createChatService(options = {}) {
       requestId,
       userMessage: { ...userMessage },
       assistantMessageId,
+      conversationTitle: conversation.title,
       done: runPromise,
     }
   }
@@ -403,10 +619,17 @@ function createChatService(options = {}) {
     sendMessage,
     cancel,
     resolveToolConfirmation,
+    setProfile,
+    createConversation,
+    selectConversation,
+    renameConversation,
+    deleteConversation,
     clearHistory,
   }
 }
 
 module.exports = {
+  DEFAULT_CONVERSATION_TITLE,
+  deriveConversationTitle,
   createChatService,
 }

@@ -9,10 +9,14 @@ const require = createRequire(import.meta.url)
 const {
   COMPACT_SIZE,
   EXPANDED_SIZE,
+  SETTINGS_MIN_SIZE,
+  CHAT_MODE_SIZE,
   DEFAULT_SHORTCUT,
   isValidShortcut,
   sanitizeVisualState,
   resolveInitialBounds,
+  computeChatModeBounds,
+  computeSettingsBounds,
   computeResizedBounds,
   computeMovedBounds,
   ensureBoundsVisible,
@@ -29,19 +33,41 @@ test('sanitizeVisualState descarta campos extras e valores inválidos', () => {
   const sanitized = sanitizeVisualState({
     x: 120.7,
     y: Number.NaN,
+    width: 520,
+    height: 640,
     expanded: false,
+    chatMode: true,
     muted: true,
+    soundsEnabled: false,
+    soundVolume: 1.5,
     shortcut: 'CommandOrControl+Alt+P',
     messages: ['segredo que não deve ser persistido'],
   })
-  assert.deepEqual(sanitized, {
-    x: 121,
-    y: null,
-    expanded: false,
-    muted: true,
-    shortcut: 'CommandOrControl+Alt+P',
-  })
+  assert.equal(sanitized.x, 121)
+  assert.equal(sanitized.y, null)
+  assert.equal(sanitized.width, 520)
+  assert.equal(sanitized.height, 640)
+  assert.equal(sanitized.expanded, false)
+  assert.equal(sanitized.chatMode, true)
+  assert.equal(sanitized.muted, true)
+  assert.equal(sanitized.soundsEnabled, false)
+  assert.equal(sanitized.soundVolume, 1)
+  assert.equal(sanitized.shortcut, 'CommandOrControl+Alt+P')
   assert.equal('messages' in sanitized, false)
+})
+
+test('computeChatModeBounds e computeSettingsBounds garantem dimensões confortáveis dentro da área útil', () => {
+  const chatBounds = computeChatModeBounds({}, [primaryDisplay], primaryDisplay.workArea)
+  assert.equal(chatBounds.width, CHAT_MODE_SIZE.width)
+  assert.equal(chatBounds.height, CHAT_MODE_SIZE.height)
+  assert.ok(chatBounds.x >= primaryDisplay.workArea.x)
+  assert.ok(chatBounds.y >= primaryDisplay.workArea.y)
+
+  const compactExpanded = { x: 1000, y: 300, width: EXPANDED_SIZE.width, height: EXPANDED_SIZE.height }
+  const settingsBounds = computeSettingsBounds(compactExpanded, primaryDisplay.workArea)
+  assert.ok(settingsBounds.width >= SETTINGS_MIN_SIZE.width)
+  assert.ok(settingsBounds.height >= SETTINGS_MIN_SIZE.height)
+  assert.ok(settingsBounds.x + settingsBounds.width <= primaryDisplay.workArea.x + primaryDisplay.workArea.width)
 })
 
 test('isValidShortcut aceita atalhos válidos e rejeita entradas inválidas', () => {
@@ -134,13 +160,11 @@ test('saveVisualState e loadVisualState persistem e recuperam estado visual com 
       shortcut: 'CommandOrControl+Shift+Space',
     })
     const loaded = loadVisualState(filePath)
-    assert.deepEqual(loaded, {
-      x: 500,
-      y: 250,
-      expanded: false,
-      muted: true,
-      shortcut: 'CommandOrControl+Shift+Space',
-    })
+    assert.equal(loaded.x, 500)
+    assert.equal(loaded.y, 250)
+    assert.equal(loaded.expanded, false)
+    assert.equal(loaded.muted, true)
+    assert.equal(loaded.shortcut, 'CommandOrControl+Shift+Space')
 
     fs.writeFileSync(filePath, '{corrompido', 'utf8')
     const recovered = loadVisualState(filePath)

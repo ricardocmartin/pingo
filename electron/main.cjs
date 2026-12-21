@@ -1,10 +1,16 @@
 const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, safeStorage, screen, Tray } = require('electron')
 const path = require('node:path')
 const {
+  CHAT_MODE_MIN_SIZE,
+  COMPACT_SIZE,
+  COMPANION_MAX_SIZE,
+  COMPANION_MIN_SIZE,
   DEFAULT_VISUAL_STATE,
   SHORTCUT_PRESETS,
+  computeChatModeBounds,
   computeMovedBounds,
   computeResizedBounds,
+  computeSettingsBounds,
   ensureBoundsVisible,
   getDefaultBounds,
   isValidShortcut,
@@ -30,11 +36,16 @@ let reminderRunner
 let visualState = { ...DEFAULT_VISUAL_STATE }
 let activeShortcut = ''
 let saveTimer
+let settingsOpen = false
+let suppressBoundsSync = false
 
 function getPublicState() {
   return {
     expanded: visualState.expanded,
+    chatMode: visualState.chatMode,
     muted: visualState.muted,
+    soundsEnabled: visualState.soundsEnabled,
+    soundVolume: visualState.soundVolume,
     shortcut: visualState.shortcut,
     shortcutActive: Boolean(activeShortcut && activeShortcut === visualState.shortcut),
   }
@@ -79,23 +90,79 @@ function assertAuthorizedSender(event) {
   }
 }
 
-function syncBoundsFromWindow() {
+function applyWindowBounds(bounds) {
   if (!mainWindow || mainWindow.isDestroyed()) return
+  suppressBoundsSync = true
+  try {
+    mainWindow.setBounds(bounds)
+  } finally {
+    setTimeout(() => {
+      suppressBoundsSync = false
+    }, 60)
+  }
+}
+
+function applyWindowConstraints() {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (visualState.chatMode) {
+    mainWindow.setAlwaysOnTop(false)
+    if (process.platform === 'darwin') {
+      mainWindow.setVisibleOnAllWorkspaces(false)
+    }
+    mainWindow.setResizable(true)
+    mainWindow.setMinimumSize(CHAT_MODE_MIN_SIZE.width, CHAT_MODE_MIN_SIZE.height)
+    mainWindow.setMaximumSize(1600, 1200)
+    return
+  }
+  mainWindow.setAlwaysOnTop(true, 'floating')
+  if (process.platform === 'darwin') {
+    mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  }
+  if (visualState.expanded) {
+    mainWindow.setResizable(true)
+    mainWindow.setMinimumSize(COMPANION_MIN_SIZE.width, COMPANION_MIN_SIZE.height)
+    mainWindow.setMaximumSize(COMPANION_MAX_SIZE.width, COMPANION_MAX_SIZE.height)
+  } else {
+    mainWindow.setMinimumSize(COMPACT_SIZE.width, COMPACT_SIZE.height)
+    mainWindow.setMaximumSize(COMPACT_SIZE.width, COMPACT_SIZE.height)
+    mainWindow.setResizable(false)
+  }
+}
+
+function syncBoundsFromWindow() {
+  if (!mainWindow || mainWindow.isDestroyed() || suppressBoundsSync) return
   const bounds = mainWindow.getBounds()
+  if (visualState.chatMode) {
+    visualState.chatX = bounds.x
+    visualState.chatY = bounds.y
+    visualState.chatWidth = bounds.width
+    visualState.chatHeight = bounds.height
+    return
+  }
+  if (settingsOpen) return
   visualState.x = bounds.x
   visualState.y = bounds.y
+  if (visualState.expanded) {
+    visualState.width = bounds.width
+    visualState.height = bounds.height
+  }
 }
 
 function setExpandedState(nextExpanded, options = {}) {
   const { focusOnExpand = false } = options
   if (!mainWindow || mainWindow.isDestroyed()) return getPublicState()
+  if (visualState.chatMode && !nextExpanded) {
+    return setChatModeState(false)
+  }
+  settingsOpen = false
   const currentBounds = mainWindow.getBounds()
   const display = screen.getDisplayMatching(currentBounds)
-  const nextBounds = computeResizedBounds(currentBounds, nextExpanded, display.workArea)
+  const nextBounds = computeResizedBounds(currentBounds, nextExpanded, display.workArea, visualState)
   visualState.expanded = nextExpanded
   visualState.x = nextBounds.x
   visualState.y = nextBounds.y
-  mainWindow.setBounds(nextBounds)
+  applyWindowConstraints()
+  applyWindowBounds(nextBounds)
   if (nextExpanded) {
     if (focusOnExpand) {
       mainWindow.show()
@@ -103,6 +170,71 @@ function setExpandedState(nextExpanded, options = {}) {
     } else if (!mainWindow.isVisible()) {
       mainWindow.showInactive()
     }
+  }
+  persistStateNow()
+  broadcastState()
+  return getPublicState()
+}
+
+function setChatModeState(nextChatMode) {
+  if (!mainWindow || mainWindow.isDestroyed()) return getPublicState()
+  if (visualState.chatMode === nextChatMode) return getPublicState()
+  settingsOpen = false
+  visualState.chatMode = nextChatMode
+  if (nextChatMode) {
+    visualState.expanded = true
+  }
+  const displays = screen.getAllDisplays()
+  const primaryWorkArea = screen.getPrimaryDisplay().workArea
+  applyWindowConstraints()
+  const targetBounds = nextChatMode
+    ? computeChatModeBounds(visualState, displays, primaryWorkArea)
+    : resolveInitialBounds({ ...visualState, chatMode: false }, displays, primaryWorkArea)
+  if (nextChatMode) {
+    visualState.chatX = targetBounds.x
+    visualState.chatY = targetBounds.y
+    visualState.chatWidth = targetBounds.width
+    visualState.chatHeight = targetBounds.height
+  } else {
+    visualState.x = targetBounds.x
+    visualState.y = targetBounds.y
+  }
+  applyWindowBounds(targetBounds)
+  mainWindow.show()
+  mainWindow.focus()
+  persistStateNow()
+  broadcastState()
+  return getPublicState()
+}
+
+function setSettingsOpenState(open) {
+  if (!mainWindow || mainWindow.isDestroyed()) return getPublicState()
+  settingsOpen = Boolean(open)
+  if (visualState.chatMode) return getPublicState()
+  const currentBounds = mainWindow.getBounds()
+  const display = screen.getDisplayMatching(currentBounds)
+  if (settingsOpen) {
+    if (!visualState.expanded) {
+      visualState.expanded = true
+      applyWindowConstraints()
+    }
+    const wideBounds = computeSettingsBounds(currentBounds, display.workArea)
+    applyWindowBounds(wideBounds)
+  } else {
+    applyWindowConstraints()
+    const restored = computeResizedBounds(currentBounds, visualState.expanded, display.workArea, visualState)
+    applyWindowBounds(restored)
+  }
+  return getPublicState()
+}
+
+function setSoundPrefsState(patch) {
+  if (!patch || typeof patch !== 'object') return getPublicState()
+  if (typeof patch.soundsEnabled === 'boolean') {
+    visualState.soundsEnabled = patch.soundsEnabled
+  }
+  if (typeof patch.soundVolume === 'number' && Number.isFinite(patch.soundVolume)) {
+    visualState.soundVolume = Number(Math.max(0, Math.min(1, patch.soundVolume)).toFixed(2))
   }
   persistStateNow()
   broadcastState()
@@ -309,8 +441,8 @@ function createWindow() {
     title: 'Pingo',
     frame: false,
     transparent: true,
-    resizable: false,
-    alwaysOnTop: true,
+    resizable: visualState.expanded || visualState.chatMode,
+    alwaysOnTop: !visualState.chatMode,
     hasShadow: false,
     show: false,
     webPreferences: {
@@ -322,21 +454,23 @@ function createWindow() {
   })
 
   mainWindow = win
-  win.setAlwaysOnTop(true, 'floating')
-  if (process.platform === 'darwin') {
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-  }
+  applyWindowConstraints()
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
 
   win.once('ready-to-show', () => {
-    if (visualState.expanded) win.show()
+    if (visualState.expanded || visualState.chatMode) win.show()
     else win.showInactive()
   })
 
   win.on('moved', () => {
+    syncBoundsFromWindow()
+    schedulePersistState()
+  })
+
+  win.on('resize', () => {
     syncBoundsFromWindow()
     schedulePersistState()
   })
@@ -362,6 +496,27 @@ function registerIpcHandlers() {
       throw new Error('Parâmetro inválido para expansão')
     }
     return setExpandedState(isExpanded)
+  })
+
+  ipcMain.handle('pingo:set-chat-mode', (event, enabled) => {
+    assertAuthorizedSender(event)
+    if (typeof enabled !== 'boolean') {
+      throw new Error('Parâmetro inválido para Chat Mode')
+    }
+    return setChatModeState(enabled)
+  })
+
+  ipcMain.handle('pingo:set-settings-open', (event, open) => {
+    assertAuthorizedSender(event)
+    if (typeof open !== 'boolean') {
+      throw new Error('Parâmetro inválido para configurações')
+    }
+    return setSettingsOpenState(open)
+  })
+
+  ipcMain.handle('pingo:set-sound-prefs', (event, patch) => {
+    assertAuthorizedSender(event)
+    return setSoundPrefsState(patch)
   })
 
   ipcMain.handle('pingo:set-muted', (event, isMuted) => {
@@ -448,6 +603,27 @@ function registerIpcHandlers() {
   ipcMain.handle('pingo:chat-clear-history', (event) => {
     assertAuthorizedSender(event)
     return chatService.clearHistory()
+  })
+
+  ipcMain.handle('pingo:chat-create-conversation', (event, title) => {
+    assertAuthorizedSender(event)
+    return chatService.createConversation(typeof title === 'string' ? title : undefined)
+  })
+
+  ipcMain.handle('pingo:chat-select-conversation', (event, conversationId) => {
+    assertAuthorizedSender(event)
+    return chatService.selectConversation(conversationId)
+  })
+
+  ipcMain.handle('pingo:chat-rename-conversation', (event, payload) => {
+    assertAuthorizedSender(event)
+    if (!payload || typeof payload !== 'object') return { ok: false, error: 'Parâmetro inválido.' }
+    return chatService.renameConversation(payload.conversationId, payload.title)
+  })
+
+  ipcMain.handle('pingo:chat-delete-conversation', (event, conversationId) => {
+    assertAuthorizedSender(event)
+    return chatService.deleteConversation(conversationId)
   })
 
   ipcMain.handle('pingo:chat-confirm-tool', (event, payload) => {
@@ -611,7 +787,7 @@ function registerIpcHandlers() {
     const prev = contextService.getState().activeProfile
     const res = contextService.setActiveProfile(profile)
     if (res.ok && prev !== profile) {
-      chatService.clearHistory()
+      chatService.setProfile(profile)
     }
     return res
   })

@@ -3,6 +3,9 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('pingo', {
   getState: () => ipcRenderer.invoke('pingo:get-state'),
   setExpanded: (expanded) => ipcRenderer.invoke('pingo:set-expanded', expanded),
+  setChatMode: (enabled) => ipcRenderer.invoke('pingo:set-chat-mode', enabled),
+  setSettingsOpen: (open) => ipcRenderer.invoke('pingo:set-settings-open', open),
+  setSoundPrefs: (patch) => ipcRenderer.invoke('pingo:set-sound-prefs', patch),
   setMuted: (muted) => ipcRenderer.invoke('pingo:set-muted', muted),
   setShortcut: (shortcut) => ipcRenderer.invoke('pingo:set-shortcut', shortcut),
   moveBy: (dx, dy) => ipcRenderer.invoke('pingo:move-by', { dx, dy }),
@@ -22,6 +25,11 @@ contextBridge.exposeInMainWorld('pingo', {
     confirmTool: (confirmationId, approved) =>
       ipcRenderer.invoke('pingo:chat-confirm-tool', { confirmationId, approved }),
     clearHistory: () => ipcRenderer.invoke('pingo:chat-clear-history'),
+    createConversation: (title) => ipcRenderer.invoke('pingo:chat-create-conversation', title),
+    selectConversation: (conversationId) => ipcRenderer.invoke('pingo:chat-select-conversation', conversationId),
+    renameConversation: (conversationId, title) =>
+      ipcRenderer.invoke('pingo:chat-rename-conversation', { conversationId, title }),
+    deleteConversation: (conversationId) => ipcRenderer.invoke('pingo:chat-delete-conversation', conversationId),
     onEvent: (listener) => {
       if (typeof listener !== 'function') return () => {}
       const wrapped = (_event, payload) => listener(payload)

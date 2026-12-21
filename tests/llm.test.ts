@@ -446,3 +446,55 @@ test('ChatService gerencia persistência opcional, cancelamento, retry e limpeza
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('ChatService gerencia múltiplas conversas isoladas por perfil (personal vs work)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingo-multi-conv-'))
+  const configFilePath = path.join(tmpDir, 'chat-config.json')
+  const historyFilePath = path.join(tmpDir, 'chat-history.json')
+
+  try {
+    const service = createChatService({
+      configFilePath,
+      historyFilePath,
+      providerFactory: () => createDemoProvider({ chunkDelayMs: 0 }),
+    })
+    service.updateConfig({ mode: 'demo', persistHistory: true })
+
+    // Conversa 1 no perfil personal
+    const r1 = service.sendMessage({ text: 'Planejar viagem de férias' })
+    await r1.done
+    const conv1Id = service.getState().activeConversationId
+    assert.equal(service.getState().conversations[0].title, 'Planejar viagem de férias')
+
+    // Cria Conversa 2 no perfil personal
+    service.createConversation()
+    const r2 = service.sendMessage({ text: 'Receita de café gelado' })
+    await r2.done
+    const conv2Id = service.getState().activeConversationId
+    assert.equal(service.getState().conversations.length, 2)
+    assert.notEqual(conv1Id, conv2Id)
+
+    // Renomear e alternar
+    service.renameConversation(conv2Id, 'Café Especial')
+    assert.equal(service.getState().conversations.find((c: any) => c.id === conv2Id)?.title, 'Café Especial')
+    service.selectConversation(conv1Id)
+    assert.equal(service.getState().history[0].text, 'Planejar viagem de férias')
+
+    // Trocar para perfil work isola totalmente as conversas
+    service.setProfile('work')
+    assert.equal(service.getState().conversations.length, 1)
+    assert.equal(service.getState().history.length, 0)
+    const rw = service.sendMessage({ text: 'Sprint do trimestre' })
+    await rw.done
+    assert.equal(service.getState().history[0].text, 'Sprint do trimestre')
+
+    // Voltar para personal preserva as 2 conversas e excluir remove apenas a selecionada
+    service.setProfile('personal')
+    assert.equal(service.getState().conversations.length, 2)
+    service.deleteConversation(conv2Id)
+    assert.equal(service.getState().conversations.length, 1)
+    assert.equal(service.getState().conversations[0].id, conv1Id)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

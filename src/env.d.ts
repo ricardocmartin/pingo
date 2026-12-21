@@ -1,6 +1,9 @@
 export interface PingoDesktopState {
   expanded: boolean
+  chatMode: boolean
   muted: boolean
+  soundsEnabled: boolean
+  soundVolume: number
   shortcut: string
   shortcutActive: boolean
 }
@@ -51,8 +54,19 @@ export interface PingoChatMetrics {
   truncatedMessages: number
 }
 
+export interface PingoConversationSummary {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  messageCount: number
+}
+
 export interface PingoChatState {
   config: PingoChatConfig
+  activeProfile: PingoProfileId
+  activeConversationId: string
+  conversations: PingoConversationSummary[]
   history: PingoChatMessage[]
   busy: boolean
   lastMetrics: PingoChatMetrics | null
@@ -83,6 +97,7 @@ export interface PingoChatSendResult {
   requestId?: string
   userMessage?: PingoChatMessage
   assistantMessageId?: string
+  conversationTitle?: string
   code?: string
   error?: string
 }
@@ -243,6 +258,9 @@ declare global {
     pingo?: {
       getState(): Promise<PingoDesktopState>
       setExpanded(expanded: boolean): Promise<PingoDesktopState>
+      setChatMode(enabled: boolean): Promise<PingoDesktopState>
+      setSettingsOpen(open: boolean): Promise<PingoDesktopState>
+      setSoundPrefs(patch: { soundsEnabled?: boolean; soundVolume?: number }): Promise<PingoDesktopState>
       setMuted(muted: boolean): Promise<PingoDesktopState>
       setShortcut(shortcut: string): Promise<PingoShortcutResult>
       moveBy(dx: number, dy: number): Promise<void>
@@ -255,7 +273,14 @@ declare global {
         send(payload: PingoChatSendPayload): Promise<PingoChatSendResult>
         cancel(requestId?: string): Promise<{ ok: boolean; cancelled: boolean }>
         confirmTool(confirmationId: string, approved: boolean): Promise<{ ok: boolean; error?: string }>
-        clearHistory(): Promise<{ ok: boolean }>
+        clearHistory(): Promise<{ ok: boolean; state?: PingoChatState }>
+        createConversation(title?: string): Promise<{ ok: boolean; error?: string; state?: PingoChatState }>
+        selectConversation(conversationId: string): Promise<{ ok: boolean; error?: string; state?: PingoChatState }>
+        renameConversation(
+          conversationId: string,
+          title: string,
+        ): Promise<{ ok: boolean; error?: string; state?: PingoChatState }>
+        deleteConversation(conversationId: string): Promise<{ ok: boolean; error?: string; state?: PingoChatState }>
         onEvent(listener: (event: PingoChatEvent) => void): () => void
       }
       context: {
