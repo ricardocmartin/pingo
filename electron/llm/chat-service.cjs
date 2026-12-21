@@ -271,6 +271,17 @@ function createChatService(options = {}) {
           })
 
           for (const call of turnToolCalls.slice(0, 3)) {
+            const isExternal = typeof mcpManager.isExternalTool === 'function' && mcpManager.isExternalTool(call.name)
+            if (typeof onEvent === 'function') {
+              onEvent({
+                requestId,
+                messageId: assistantMessageId,
+                type: 'tool_start',
+                toolName: call.name,
+                isExternal,
+              })
+            }
+
             const toolResult = await mcpManager.executeToolCall(call.name, call.arguments, {
               signal: controller.signal,
               requestConfirmation: ({ toolName, args, summary }) =>
@@ -293,6 +304,16 @@ function createChatService(options = {}) {
 
             if (toolResult.ok) {
               if (!toolsUsed.includes(call.name)) toolsUsed.push(call.name)
+              if (isExternal && toolResult.data?.source) {
+                const sectionLabel =
+                  toolResult.data.marketTimeFormatted ||
+                  (toolResult.data.location ? `${toolResult.data.location} (${toolResult.data.timezone || 'local'})` : toolResult.data.timezone || 'Ao vivo')
+                retrievedSources.push({
+                  kind: 'external',
+                  file: String(toolResult.data.source),
+                  section: String(sectionLabel),
+                })
+              }
               if ((call.name === 'tasks_create' || call.name === 'tasks_cancel') && onReminderChanged) {
                 onReminderChanged()
               }

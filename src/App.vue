@@ -104,8 +104,12 @@ const mcpState = ref<PingoMcpState>({
   tools: [],
   audit: [],
   hasAuthorizedFsRoot: false,
+  networkEnabled: false,
+  defaultCity: '',
   reminders: [],
 })
+const defaultCityDraft = ref('')
+const toolsFeedback = ref('')
 
 const history = ref<HTMLElement>()
 const composer = ref<HTMLInputElement>()
@@ -183,6 +187,9 @@ const footerText = computed(() => {
   if (chatConfig.value.mode === 'demo') {
     return 'Modo demonstração · nenhum dado é enviado à internet.'
   }
+  if (mcpState.value.networkEnabled) {
+    return `LLM local (${chatConfig.value.endpoint}) · consultas externas opt-in ativas.`
+  }
   return `LLM local (${chatConfig.value.endpoint}) · sem envio externo.`
 })
 
@@ -245,9 +252,46 @@ function applyContextState(next?: PingoContextState) {
 async function refreshMcpState() {
   if (!window.pingo?.mcp) return
   try {
-    mcpState.value = await window.pingo.mcp.getState()
+    const next = await window.pingo.mcp.getState()
+    mcpState.value = next
+    defaultCityDraft.value = next.defaultCity || ''
   } catch {
     // mantém estado atual
+  }
+}
+
+async function toggleNetworkOptIn(enabled: boolean) {
+  if (!window.pingo?.mcp) return
+  toolsFeedback.value = ''
+  const res = await window.pingo.mcp.setNetworkEnabled(enabled)
+  if (res.ok && res.state) {
+    mcpState.value = res.state
+    if (enabled) {
+      const externalTools = res.state.tools.filter((t) => t.requiresNetwork)
+      if (externalTools.length > 0 && externalTools.every((t) => !t.enabled)) {
+        for (const t of externalTools) {
+          const tRes = await window.pingo.mcp.setToolEnabled(t.name, true)
+          if (tRes.ok && tRes.state) mcpState.value = tRes.state
+        }
+      }
+    }
+    toolsFeedback.value = enabled
+      ? 'Consultas externas ativadas (salvo automaticamente).'
+      : 'Consultas externas desativadas (salvo automaticamente).'
+    announce(toolsFeedback.value)
+  }
+}
+
+async function saveDefaultCity() {
+  if (!window.pingo?.mcp) return
+  toolsFeedback.value = ''
+  const res = await window.pingo.mcp.setDefaultCity(defaultCityDraft.value)
+  if (res.ok && res.state) {
+    mcpState.value = res.state
+    defaultCityDraft.value = res.state.defaultCity
+    toolsFeedback.value = res.state.defaultCity
+      ? `Cidade padrão salva: ${res.state.defaultCity}.`
+      : 'Cidade padrão removida.'
   }
 }
 
@@ -256,6 +300,8 @@ async function toggleMcpTool(toolName: string, enabled: boolean) {
   const res = await window.pingo.mcp.setToolEnabled(toolName, enabled)
   if (res.ok && res.state) {
     mcpState.value = res.state
+    const label = res.state.tools.find((t) => t.name === toolName)?.label || toolName
+    toolsFeedback.value = `${label}: ${enabled ? 'ativado' : 'desativado'} (salvo).`
   }
 }
 
@@ -687,6 +733,14 @@ function onKeyDown(event: KeyboardEvent) {
 
 function handleChatEvent(event: PingoChatEvent) {
   if (activeRequestId.value && event.requestId !== activeRequestId.value) return
+
+  if (event.type === 'tool_start') {
+    activeToolNotice.value = event.isExternal
+      ? `Consultando fonte externa (${event.toolName})…`
+      : `Executando ferramenta local (${event.toolName})…`
+    scrollToEnd()
+    return
+  }
 
   if (event.type === 'tool_confirm') {
     pendingToolConfirm.value = {
@@ -1304,13 +1358,48 @@ onBeforeUnmount(() => {
 
         <template v-else-if="settingsTab === 'tools'">
           <div class="settings__field">
-            <span class="settings__label">Ferramentas locais (MCP STDIO)</span>
+            <span class="settings__label">Consultas externas (opt-in)</span>
+            <label class="tool-toggle">
+              <input
+                type="checkbox"
+                :checked="mcpState.networkEnabled"
+                :disabled="!hasNativeBridge"
+                @change="toggleNetworkOptIn(($event.target as HTMLInputElement).checked)"
+              />
+              <span class="tool-toggle__info">
+                <strong>Permitir consultas externas</strong>
+                <small>Desligado por padrão. Envia apenas cidade ou símbolo; nunca dados pessoais ou RAG.</small>
+              </span>
+            </label>
+            <div v-if="mcpState.networkEnabled" class="inline-row">
+              <input
+                v-model="defaultCityDraft"
+                class="settings__input"
+                maxlength="80"
+                placeholder="Cidade padrão p/ clima (ex.: São Paulo)"
+                :disabled="!hasNativeBridge"
+                @keydown.enter.prevent="saveDefaultCity"
+              />
+              <button type="button" class="secondary-btn" :disabled="!hasNativeBridge" @click="saveDefaultCity">
+                Salvar
+              </button>
+            </div>
+            <p v-if="toolsFeedback" class="settings__feedback settings__feedback--ok" role="status">{{ toolsFeedback }}</p>
+          </div>
+
+          <div class="settings__field">
+            <span class="settings__label">Ferramentas (MCP STDIO)</span>
             <div class="memory-list">
-              <label v-for="tool in mcpState.tools" :key="tool.name" class="tool-toggle">
+              <label
+                v-for="tool in mcpState.tools"
+                :key="tool.name"
+                class="tool-toggle"
+                :class="{ 'tool-toggle--disabled': tool.requiresNetwork && !mcpState.networkEnabled }"
+              >
                 <input
                   type="checkbox"
                   :checked="tool.enabled"
-                  :disabled="!hasNativeBridge"
+                  :disabled="!hasNativeBridge || (tool.requiresNetwork && !mcpState.networkEnabled)"
                   @change="toggleMcpTool(tool.name, ($event.target as HTMLInputElement).checked)"
                 />
                 <span class="tool-toggle__info">
@@ -1345,6 +1434,10 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+
+          <div class="settings__actions">
+            <button type="button" class="secondary-btn" @click="toggleSettings">Voltar ao chat</button>
+          </div>
         </template>
       </section>
 
@@ -1365,8 +1458,19 @@ onBeforeUnmount(() => {
             </div>
             <p>{{ message.text }}</p>
             <div v-if="(message.sources && message.sources.length > 0) || (message.toolsUsed && message.toolsUsed.length > 0)" class="sources" aria-label="Fontes e ferramentas utilizadas">
-              <span v-for="(src, idx) in message.sources || []" :key="`s-${idx}`" class="source-pill">
-                {{ src.kind === 'memory' ? `Memória (${src.section})` : `${src.file} § ${src.section}` }}
+              <span
+                v-for="(src, idx) in message.sources || []"
+                :key="`s-${idx}`"
+                class="source-pill"
+                :class="{ 'source-pill--external': src.kind === 'external' }"
+              >
+                {{
+                  src.kind === 'memory'
+                    ? `Memória (${src.section})`
+                    : src.kind === 'external'
+                      ? `Fonte: ${src.file} · ${src.section}`
+                      : `${src.file} § ${src.section}`
+                }}
               </span>
               <span v-for="tool in message.toolsUsed || []" :key="`t-${tool}`" class="source-pill source-pill--tool">
                 MCP: {{ tool }}

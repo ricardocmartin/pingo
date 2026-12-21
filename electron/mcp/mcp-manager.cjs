@@ -106,6 +106,43 @@ const OLLAMA_TOOL_SCHEMAS = Object.freeze({
       },
     },
   },
+  weather_forecast: {
+    type: 'function',
+    function: {
+      name: 'weather_forecast',
+      description:
+        'Consulta previsão do tempo e probabilidade de chuva por período (manhã, tarde, noite) via Open-Meteo para uma cidade.',
+      parameters: {
+        type: 'object',
+        properties: {
+          city: {
+            type: 'string',
+            description: 'Cidade explícita (ex.: São Paulo, Curitiba). Opcional se houver cidade padrão configurada.',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  finance_quote: {
+    type: 'function',
+    function: {
+      name: 'finance_quote',
+      description:
+        'Consulta cotação de índice, ação ou câmbio (ex.: IBOVESPA, USD-BRL, EUR-BRL, PETR4) retornando valor, unidade, fonte, horário e indicador de atraso.',
+      parameters: {
+        type: 'object',
+        properties: {
+          symbol: {
+            type: 'string',
+            description: 'Símbolo ou nome do ativo (ex.: IBOVESPA, USD-BRL, PETR4).',
+          },
+        },
+        required: ['symbol'],
+        additionalProperties: false,
+      },
+    },
+  },
 })
 
 function validateToolArgs(toolName, rawArgs) {
@@ -196,6 +233,24 @@ function validateToolArgs(toolName, rawArgs) {
     return { ok: true, args: { id: args.id.trim() } }
   }
 
+  if (toolName === 'weather_forecast') {
+    const clean = {}
+    if ('city' in args && args.city !== undefined) {
+      if (typeof args.city !== 'string' || args.city.trim().length > 80) {
+        return { ok: false, error: 'city inválida (máx. 80 caracteres).' }
+      }
+      if (args.city.trim()) clean.city = args.city.trim()
+    }
+    return { ok: true, args: clean }
+  }
+
+  if (toolName === 'finance_quote') {
+    if (typeof args.symbol !== 'string' || !args.symbol.trim() || args.symbol.trim().length > 32) {
+      return { ok: false, error: 'symbol obrigatório (ex.: IBOVESPA, USD-BRL, PETR4).' }
+    }
+    return { ok: true, args: { symbol: args.symbol.trim() } }
+  }
+
   return { ok: false, error: 'Ferramenta desconhecida.' }
 }
 
@@ -212,7 +267,20 @@ function summarizeConfirmation(toolName, args) {
 
 function buildMinimalEnv(extra = {}) {
   const env = { ELECTRON_RUN_AS_NODE: '1' }
-  for (const key of ['PATH', 'HOME', 'TMPDIR', 'TZ', 'LANG', 'LC_ALL', 'USER']) {
+  for (const key of [
+    'PATH',
+    'HOME',
+    'TMPDIR',
+    'TZ',
+    'LANG',
+    'LC_ALL',
+    'USER',
+    'NODE_EXTRA_CA_CERTS',
+    'SSL_CERT_FILE',
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'NO_PROXY',
+  ]) {
     if (process.env[key]) env[key] = process.env[key]
   }
   return { ...env, ...extra }
@@ -225,6 +293,10 @@ function createMcpManager(options = {}) {
   const getAuthorizedFsRoot =
     typeof options.getAuthorizedFsRoot === 'function' ? options.getAuthorizedFsRoot : () => null
   const remindersDbPath = options.remindersDbPath || path.join(baseDir, 'reminders.sqlite')
+  const externalEnvOverrides =
+    options.externalEnvOverrides && typeof options.externalEnvOverrides === 'object'
+      ? options.externalEnvOverrides
+      : {}
   const toolTimeoutMs =
     typeof options.toolTimeoutMs === 'number' ? options.toolTimeoutMs : DEFAULT_TOOL_TIMEOUT_MS
 
@@ -248,6 +320,7 @@ function createMcpManager(options = {}) {
 
   async function getOrConnectClient(serverName) {
     const currentFsRoot = serverName === 'filesystem' ? getAuthorizedFsRoot() : null
+    const currentCity = serverName === 'external' ? permissionManager.getDefaultCity() : null
     if (serverName === 'filesystem' && !currentFsRoot) {
       throw new Error('Nenhuma pasta autorizada configurada para o perfil ativo.')
     }
@@ -256,6 +329,8 @@ function createMcpManager(options = {}) {
     if (existing) {
       if (serverName === 'filesystem' && existing.fsRoot !== currentFsRoot) {
         await disconnectServer('filesystem')
+      } else if (serverName === 'external' && existing.defaultCity !== currentCity) {
+        await disconnectServer('external')
       } else {
         return existing.client
       }
@@ -265,6 +340,7 @@ function createMcpManager(options = {}) {
       system: path.join(SERVERS_DIR, 'system-server.cjs'),
       filesystem: path.join(SERVERS_DIR, 'filesystem-server.cjs'),
       tasks: path.join(SERVERS_DIR, 'tasks-server.cjs'),
+      external: path.join(SERVERS_DIR, 'external-server.cjs'),
     }
     const scriptPath = serverScriptMap[serverName]
     if (!scriptPath) {
@@ -274,6 +350,10 @@ function createMcpManager(options = {}) {
     const extraEnv = {}
     if (serverName === 'filesystem') extraEnv.PINGO_FS_ROOT = currentFsRoot
     if (serverName === 'tasks') extraEnv.PINGO_REMINDERS_DB = remindersDbPath
+    if (serverName === 'external') {
+      if (currentCity) extraEnv.PINGO_DEFAULT_CITY = currentCity
+      Object.assign(extraEnv, externalEnvOverrides)
+    }
 
     const transport = new StdioClientTransport({
       command: process.execPath,
@@ -283,20 +363,22 @@ function createMcpManager(options = {}) {
     })
 
     const client = new Client(
-      { name: 'pingo-desktop', version: '0.4.0' },
+      { name: 'pingo-desktop', version: '0.5.0' },
       { capabilities: {} },
     )
     await client.connect(transport)
-    clients.set(serverName, { client, transport, fsRoot: currentFsRoot })
+    clients.set(serverName, { client, transport, fsRoot: currentFsRoot, defaultCity: currentCity })
     return client
   }
 
   function getEnabledToolDefinitions() {
     const toolsState = permissionManager.getToolsState()
     const hasFsRoot = Boolean(getAuthorizedFsRoot())
+    const netOk = permissionManager.isNetworkEnabled()
     const defs = []
     for (const item of toolsState) {
       if (!item.enabled) continue
+      if (item.requiresNetwork && !netOk) continue
       if (item.server === 'filesystem' && !hasFsRoot) continue
       const schema = OLLAMA_TOOL_SCHEMAS[item.name]
       if (schema) defs.push(schema)
@@ -322,9 +404,11 @@ function createMcpManager(options = {}) {
         ok: false,
         code: evaluation.reason,
         error:
-          evaluation.reason === 'TOOL_DISABLED'
-            ? `A ferramenta "${toolName}" está desativada pelo usuário.`
-            : `Ferramenta "${toolName}" não reconhecida.`,
+          evaluation.reason === 'NETWORK_DISABLED'
+            ? 'Consultas externas estão desativadas. Ative o opt-in de rede na aba Ferramentas.'
+            : evaluation.reason === 'TOOL_DISABLED'
+              ? `A ferramenta "${toolName}" está desativada pelo usuário.`
+              : `Ferramenta "${toolName}" não reconhecida.`,
       }
     }
 
@@ -483,11 +567,29 @@ function createMcpManager(options = {}) {
       tools: permissionManager.getToolsState(),
       audit: permissionManager.getAuditLog(25),
       hasAuthorizedFsRoot: Boolean(getAuthorizedFsRoot()),
+      networkEnabled: permissionManager.isNetworkEnabled(),
+      defaultCity: permissionManager.getDefaultCity(),
     }
   }
 
   function setToolEnabled(toolName, enabled) {
     return permissionManager.setToolEnabled(toolName, enabled)
+  }
+
+  function setNetworkEnabled(enabled) {
+    const res = permissionManager.setNetworkEnabled(enabled)
+    if (res.ok && !enabled) {
+      void disconnectServer('external')
+    }
+    return res
+  }
+
+  function setDefaultCity(city) {
+    return permissionManager.setDefaultCity(city)
+  }
+
+  function isExternalTool(toolName) {
+    return Boolean(permissionManager.getToolMeta(toolName)?.requiresNetwork)
   }
 
   async function closeAll() {
@@ -499,6 +601,9 @@ function createMcpManager(options = {}) {
   return {
     getState,
     setToolEnabled,
+    setNetworkEnabled,
+    setDefaultCity,
+    isExternalTool,
     getEnabledToolDefinitions,
     executeToolCall,
     closeAll,

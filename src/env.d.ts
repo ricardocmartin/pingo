@@ -24,7 +24,7 @@ export interface PingoChatConfig {
 }
 
 export interface PingoChatSource {
-  kind: 'rag' | 'essential' | 'memory'
+  kind: 'rag' | 'essential' | 'memory' | 'external'
   file: string
   section: string
 }
@@ -92,6 +92,13 @@ export type PingoChatEvent =
   | {
       requestId: string
       messageId: string
+      type: 'tool_start'
+      toolName: string
+      isExternal: boolean
+    }
+  | {
+      requestId: string
+      messageId: string
       type: 'tool_confirm'
       confirmationId: string
       toolName: string
@@ -119,11 +126,12 @@ export type PingoChatEvent =
 export interface PingoMcpToolState {
   name: string
   server: string
-  group: 'system' | 'filesystem' | 'tasks'
+  group: 'system' | 'filesystem' | 'tasks' | 'external'
   label: string
   description: string
   risk: 'read' | 'write'
   requiresConfirmation: boolean
+  requiresNetwork?: boolean
   enabled: boolean
 }
 
@@ -153,6 +161,8 @@ export interface PingoMcpState {
   tools: PingoMcpToolState[]
   audit: PingoAuditEntry[]
   hasAuthorizedFsRoot: boolean
+  networkEnabled: boolean
+  defaultCity: string
   reminders: PingoReminder[]
 }
 
@@ -238,6 +248,8 @@ declare global {
       mcp: {
         getState(): Promise<PingoMcpState>
         setToolEnabled(toolName: string, enabled: boolean): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
+        setNetworkEnabled(enabled: boolean): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
+        setDefaultCity(city: string): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
         cancelReminder(id: string): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
         onReminderFired(listener: (reminder: PingoReminder) => void): () => void
       }

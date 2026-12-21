@@ -46,6 +46,8 @@ contextBridge.exposeInMainWorld('pingo', {
   mcp: {
     getState: () => ipcRenderer.invoke('pingo:mcp-get-state'),
     setToolEnabled: (toolName, enabled) => ipcRenderer.invoke('pingo:mcp-set-tool-enabled', { toolName, enabled }),
+    setNetworkEnabled: (enabled) => ipcRenderer.invoke('pingo:mcp-set-network-enabled', enabled),
+    setDefaultCity: (city) => ipcRenderer.invoke('pingo:mcp-set-default-city', city),
     cancelReminder: (id) => ipcRenderer.invoke('pingo:mcp-cancel-reminder', id),
     onReminderFired: (listener) => {
       if (typeof listener !== 'function') return () => {}

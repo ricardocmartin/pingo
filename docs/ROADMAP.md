@@ -6,7 +6,7 @@
 | 02 LLM | Concluída (v0.0.2) | Conversação local e streaming |
 | 03 Contexto | Concluída (v0.0.3) | RAG Markdown e memória autorizada |
 | 04 MCP local | Concluída (v0.0.4) | Ferramentas somente leitura e lembrete básico |
-| 05 MCP externo | Planejada | Consultas online com proveniência |
+| 05 MCP externo | Concluída (v0.0.5) | Consultas online com proveniência |
 | 06 Host MCP | Planejada | Cadastro genérico e controle de permissões |
 | 07 Autonomia | Planejada | Scheduler persistente completo, monitoramentos |
 | 08 Voz e contexto | Planejada | Push-to-talk, fala e análise de screenshot sob demanda |

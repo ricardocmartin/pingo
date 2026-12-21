@@ -1,5 +1,5 @@
 # Fase 05 — MCP externo
-Status: planejada; depende da fase 04.
+Status: **concluída (v0.0.5)**. Código inclui opt-in explícito de rede (`networkEnabled: false` por padrão), servidor MCP STDIO externo (`Open-Meteo` para clima com previsão por período e `Yahoo Finance`/`AwesomeAPI` para índices, ações e câmbio com fonte, horário/fuso e indicador de atraso), fallback seguro para trust store do Keychain do macOS quando há CA intermediária, rate limit (10 req/min), timeout (8 s), cidade padrão configurável, indicador de consulta externa e proveniência na UI, 40 testes unitários passando e smoke test opt-in com API real aprovado no macOS.
 
 ## Objetivo
 Obter informações atuais de fontes externas autorizadas.
@@ -13,10 +13,15 @@ Obter informações atuais de fontes externas autorizadas.
 - Opt-in de rede/servidor, menor dado necessário, sem enviar RAG/perfis por padrão.
 
 ## Tarefas
-- [ ] Escolher providers verificáveis com configuração local.
-- [ ] Adaptadores MCP com schema, erros de rede e provenance.
-- [ ] Seleção de ferramenta, indicador de consulta, fonte e atualização na UI.
-- [ ] Testes usando fixtures e smoke test opt-in com API real.
+- [x] Escolher providers verificáveis com configuração local (`Open-Meteo`, `Yahoo Finance`, `AwesomeAPI`, sem segredo no Git).
+- [x] Adaptadores MCP com schema, erros de rede, rate limit, timeout e provenance (`electron/mcp/servers/external-server.cjs`, `electron/mcp/mcp-manager.cjs`, `electron/mcp/permission-manager.cjs`).
+- [x] Seleção de ferramenta, opt-in de rede, indicador de consulta externa e proveniência na UI (`electron/llm/chat-service.cjs`, `src/App.vue`).
+- [x] Testes determinísticos usando fixtures HTTP locais (`tests/mcp-external.test.ts`).
+- [x] Smoke test opt-in com API real no macOS (clima + Ibovespa/dólar + rede desligada).
+
+## Validação
+- `npm run check` aprovado: 40 testes unitários (`mock-reply` + `window-state` + `tray-icon` + `llm` + `context` + `mcp` + `mcp-external`), `vue-tsc --noEmit` e `vite build`.
+- Smoke test opt-in no macOS aprovado pelo usuário com Open-Meteo, Yahoo Finance (`^BVSP`) e AwesomeAPI (`USD-BRL`).
 
 ## Aceite
 - 'Vai chover hoje?' consulta fonte meteorológica para cidade explícita e informa período.

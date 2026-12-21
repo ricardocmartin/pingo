@@ -481,6 +481,36 @@ function registerIpcHandlers() {
     }
   })
 
+  ipcMain.handle('pingo:mcp-set-network-enabled', (event, enabled) => {
+    assertAuthorizedSender(event)
+    if (typeof enabled !== 'boolean') {
+      return { ok: false, error: 'Parâmetro inválido para opt-in de rede.' }
+    }
+    const res = mcpManager.setNetworkEnabled(enabled)
+    return {
+      ...res,
+      state: {
+        ...mcpManager.getState(),
+        reminders: reminderRunner.listReminders({ includeAll: false }),
+      },
+    }
+  })
+
+  ipcMain.handle('pingo:mcp-set-default-city', (event, city) => {
+    assertAuthorizedSender(event)
+    if (typeof city !== 'string') {
+      return { ok: false, error: 'Cidade inválida.' }
+    }
+    const res = mcpManager.setDefaultCity(city)
+    return {
+      ...res,
+      state: {
+        ...mcpManager.getState(),
+        reminders: reminderRunner.listReminders({ includeAll: false }),
+      },
+    }
+  })
+
   ipcMain.handle('pingo:mcp-cancel-reminder', (event, id) => {
     assertAuthorizedSender(event)
     if (typeof id !== 'string' || !id.trim()) {

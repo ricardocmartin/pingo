@@ -63,7 +63,30 @@ const TOOL_CATALOG = Object.freeze([
     description: 'Cancela lembrete pendente mediante confirmação explícita.',
     risk: 'write',
     requiresConfirmation: true,
+    requiresNetwork: false,
     defaultEnabled: true,
+  },
+  {
+    name: 'weather_forecast',
+    server: 'external',
+    group: 'external',
+    label: 'Clima (Open-Meteo)',
+    description: 'Consulta previsão do tempo e chuva por período para uma cidade (opt-in de rede).',
+    risk: 'read',
+    requiresConfirmation: false,
+    requiresNetwork: true,
+    defaultEnabled: false,
+  },
+  {
+    name: 'finance_quote',
+    server: 'external',
+    group: 'external',
+    label: 'Finanças (Yahoo / AwesomeAPI)',
+    description: 'Consulta índices, ações e câmbio com fonte, horário e atraso (opt-in de rede).',
+    risk: 'read',
+    requiresConfirmation: false,
+    requiresNetwork: true,
+    defaultEnabled: false,
   },
 ])
 
@@ -100,12 +123,19 @@ function createPermissionManager(options = {}) {
   const auditFilePath = options.auditFilePath || null
 
   let enabledTools = defaultEnabledMap()
+  let networkEnabled = false
+  let defaultCity = ''
+
   if (configFilePath) {
     try {
       const parsed = JSON.parse(fs.readFileSync(configFilePath, 'utf8'))
       enabledTools = sanitizeEnabledMap(parsed?.enabledTools)
+      networkEnabled = typeof parsed?.networkEnabled === 'boolean' ? parsed.networkEnabled : false
+      defaultCity = typeof parsed?.defaultCity === 'string' ? parsed.defaultCity.trim().slice(0, 80) : ''
     } catch {
       enabledTools = defaultEnabledMap()
+      networkEnabled = false
+      defaultCity = ''
     }
   }
 
@@ -123,7 +153,7 @@ function createPermissionManager(options = {}) {
 
   function saveConfig() {
     if (!configFilePath) return
-    writeJsonAtomic(configFilePath, { enabledTools })
+    writeJsonAtomic(configFilePath, { enabledTools, networkEnabled, defaultCity })
   }
 
   function saveAudit() {
@@ -138,9 +168,42 @@ function createPermissionManager(options = {}) {
   function evaluate(toolName) {
     const meta = getToolMeta(toolName)
     if (!meta) return { decision: 'deny', reason: 'UNKNOWN_TOOL', meta: null }
+    if (meta.requiresNetwork && !networkEnabled) {
+      return { decision: 'deny', reason: 'NETWORK_DISABLED', meta }
+    }
     if (!enabledTools[toolName]) return { decision: 'deny', reason: 'TOOL_DISABLED', meta }
     if (meta.requiresConfirmation) return { decision: 'confirm', reason: 'REQUIRES_CONFIRMATION', meta }
     return { decision: 'allow', reason: 'READ_ONLY_ENABLED', meta }
+  }
+
+  function setNetworkEnabled(enabled) {
+    if (typeof enabled !== 'boolean') {
+      return { ok: false, error: 'Valor inválido para permissão de rede.' }
+    }
+    networkEnabled = enabled
+    saveConfig()
+    return { ok: true, networkEnabled }
+  }
+
+  function setDefaultCity(city) {
+    if (typeof city !== 'string') {
+      return { ok: false, error: 'Cidade inválida.' }
+    }
+    const clean = city.trim()
+    if (clean.length > 80) {
+      return { ok: false, error: 'Nome da cidade excede 80 caracteres.' }
+    }
+    defaultCity = clean
+    saveConfig()
+    return { ok: true, defaultCity }
+  }
+
+  function isNetworkEnabled() {
+    return networkEnabled
+  }
+
+  function getDefaultCity() {
+    return defaultCity
   }
 
   function setToolEnabled(toolName, enabled) {
@@ -184,6 +247,10 @@ function createPermissionManager(options = {}) {
     getToolMeta,
     evaluate,
     setToolEnabled,
+    setNetworkEnabled,
+    setDefaultCity,
+    isNetworkEnabled,
+    getDefaultCity,
     recordAudit,
     getAuditLog,
     getToolsState,
