@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, Tray } = require('electron')
+const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, screen, Tray } = require('electron')
 const path = require('node:path')
 const {
   DEFAULT_VISUAL_STATE,
@@ -16,6 +16,8 @@ const {
 const { createTrayIconBitmap } = require('./tray-icon.cjs')
 const { createChatService } = require('./llm/chat-service.cjs')
 const { createContextService } = require('./context/context-service.cjs')
+const { createMcpManager } = require('./mcp/mcp-manager.cjs')
+const { createReminderRunner } = require('./mcp/reminder-runner.cjs')
 
 const DEV_URL = 'http://127.0.0.1:5173'
 let mainWindow
@@ -23,6 +25,8 @@ let tray
 let stateFilePath
 let chatService
 let contextService
+let mcpManager
+let reminderRunner
 let visualState = { ...DEFAULT_VISUAL_STATE }
 let activeShortcut = ''
 let saveTimer
@@ -446,6 +450,52 @@ function registerIpcHandlers() {
     return chatService.clearHistory()
   })
 
+  ipcMain.handle('pingo:chat-confirm-tool', (event, payload) => {
+    assertAuthorizedSender(event)
+    if (!payload || typeof payload !== 'object' || typeof payload.confirmationId !== 'string' || typeof payload.approved !== 'boolean') {
+      return { ok: false, error: 'Parâmetro inválido para confirmação.' }
+    }
+    return chatService.resolveToolConfirmation(payload.confirmationId, payload.approved)
+  })
+
+  ipcMain.handle('pingo:mcp-get-state', (event) => {
+    assertAuthorizedSender(event)
+    return {
+      ...mcpManager.getState(),
+      reminders: reminderRunner.listReminders({ includeAll: false }),
+    }
+  })
+
+  ipcMain.handle('pingo:mcp-set-tool-enabled', (event, payload) => {
+    assertAuthorizedSender(event)
+    if (!payload || typeof payload !== 'object' || typeof payload.toolName !== 'string' || typeof payload.enabled !== 'boolean') {
+      return { ok: false, error: 'Parâmetro inválido para permissão de ferramenta.' }
+    }
+    const res = mcpManager.setToolEnabled(payload.toolName, payload.enabled)
+    return {
+      ...res,
+      state: {
+        ...mcpManager.getState(),
+        reminders: reminderRunner.listReminders({ includeAll: false }),
+      },
+    }
+  })
+
+  ipcMain.handle('pingo:mcp-cancel-reminder', (event, id) => {
+    assertAuthorizedSender(event)
+    if (typeof id !== 'string' || !id.trim()) {
+      return { ok: false, error: 'ID de lembrete inválido.' }
+    }
+    const res = reminderRunner.cancelReminder(id)
+    return {
+      ...res,
+      state: {
+        ...mcpManager.getState(),
+        reminders: reminderRunner.listReminders({ includeAll: false }),
+      },
+    }
+  })
+
   ipcMain.handle('pingo:context-get-state', (event) => {
     assertAuthorizedSender(event)
     return contextService.getState()
@@ -536,16 +586,44 @@ function registerIpcHandlers() {
 
 app.whenReady().then(() => {
   const userDataDir = app.getPath('userData')
+  const remindersDbPath = path.join(userDataDir, 'reminders.sqlite')
   stateFilePath = path.join(userDataDir, 'window-state.json')
   visualState = loadVisualState(stateFilePath)
   contextService = createContextService({
     baseDir: userDataDir,
     getEndpoint: () => (chatService ? chatService.getState().config.endpoint : 'http://127.0.0.1:11434'),
   })
+  mcpManager = createMcpManager({
+    baseDir: userDataDir,
+    remindersDbPath,
+    getAuthorizedFsRoot: () => {
+      const st = contextService.getState()
+      return st.profiles[st.activeProfile]?.rootDir || null
+    },
+  })
+  reminderRunner = createReminderRunner({
+    dbPath: remindersDbPath,
+    onReminderFired: (reminder) => {
+      if (!visualState.muted && Notification.isSupported()) {
+        new Notification({
+          title: 'Pingo — Lembrete',
+          body: `${reminder.title} (${reminder.dueAtFormatted} · ${reminder.timezone})`,
+        }).show()
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('pingo:reminder-fired', reminder)
+      }
+    },
+  })
+  reminderRunner.start()
   chatService = createChatService({
     configFilePath: path.join(userDataDir, 'chat-config.json'),
     historyFilePath: path.join(userDataDir, 'chat-history.json'),
     contextService,
+    mcpManager,
+    onReminderChanged: () => {
+      if (reminderRunner) reminderRunner.tick()
+    },
   })
 
   setupApplicationMenu()
@@ -569,6 +647,8 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   if (chatService) chatService.cancel()
+  if (reminderRunner) reminderRunner.stop()
+  if (mcpManager) void mcpManager.closeAll()
   if (contextService) contextService.close()
   persistStateNow()
 })

@@ -5,7 +5,9 @@
   "description": "Seu pequeno grande assistente desktop, local-first.",
   "main": "electron/main.cjs",
   "type": "module",
-  "engines": { "node": ">=22.18.0" },
+  "engines": {
+    "node": ">=22.18.0"
+  },
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:web": "vite",
@@ -16,12 +18,13 @@
     "check": "npm test && npm run build"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "vue": "3.5.48"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
     "@types/node": "^24.0.0",
     "@vitejs/plugin-vue": "6.1.2",
-    "@tailwindcss/vite": "4.3.5",
     "electron": "45.8.2",
     "tailwindcss": "4.3.5",
     "typescript": "5.9.3",

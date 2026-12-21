@@ -11,7 +11,9 @@ import type {
   PingoChatSource,
   PingoContextState,
   PingoDesktopState,
+  PingoMcpState,
   PingoProfileId,
+  PingoReminder,
 } from './env'
 
 type UiMessage = {
@@ -20,9 +22,16 @@ type UiMessage = {
   text: string
   greeting?: boolean
   sources?: PingoChatSource[]
+  toolsUsed?: string[]
 }
 type Mood = 'idle' | 'thinking' | 'happy' | 'error'
-type SettingsTab = 'llm' | 'context'
+type SettingsTab = 'llm' | 'context' | 'tools'
+type PendingToolConfirm = {
+  confirmationId: string
+  toolName: string
+  args: Record<string, unknown>
+  summary: string
+}
 
 const DRAG_THRESHOLD_PX = 5
 
@@ -88,6 +97,15 @@ const newMemoryDraft = ref('')
 const editingMemoryId = ref<string | null>(null)
 const editingMemoryText = ref('')
 const pendingMemoryDraft = ref<string | null>(null)
+const pendingToolConfirm = ref<PendingToolConfirm | null>(null)
+const activeToolNotice = ref('')
+const firedReminderNotice = ref<PingoReminder | null>(null)
+const mcpState = ref<PingoMcpState>({
+  tools: [],
+  audit: [],
+  hasAuthorizedFsRoot: false,
+  reminders: [],
+})
 
 const history = ref<HTMLElement>()
 const composer = ref<HTMLInputElement>()
@@ -98,6 +116,7 @@ let replyTimer: ReturnType<typeof setTimeout> | undefined
 let moodTimer: ReturnType<typeof setTimeout> | undefined
 let unsubscribeState: (() => void) | undefined
 let unsubscribeChat: (() => void) | undefined
+let unsubscribeReminder: (() => void) | undefined
 
 let activePointerId: number | null = null
 let startScreenX = 0
@@ -221,6 +240,40 @@ function applyContextState(next?: PingoContextState) {
   if (!next) return
   contextState.value = next
   embeddingModelDraft.value = next.embeddingModel
+}
+
+async function refreshMcpState() {
+  if (!window.pingo?.mcp) return
+  try {
+    mcpState.value = await window.pingo.mcp.getState()
+  } catch {
+    // mantém estado atual
+  }
+}
+
+async function toggleMcpTool(toolName: string, enabled: boolean) {
+  if (!window.pingo?.mcp) return
+  const res = await window.pingo.mcp.setToolEnabled(toolName, enabled)
+  if (res.ok && res.state) {
+    mcpState.value = res.state
+  }
+}
+
+async function cancelPendingReminder(id: string) {
+  if (!window.pingo?.mcp) return
+  const res = await window.pingo.mcp.cancelReminder(id)
+  if (res.ok && res.state) {
+    mcpState.value = res.state
+    announce('Lembrete cancelado.')
+  }
+}
+
+async function respondToolConfirmation(approved: boolean) {
+  if (!window.pingo?.chat || !pendingToolConfirm.value) return
+  const confId = pendingToolConfirm.value.confirmationId
+  pendingToolConfirm.value = null
+  await window.pingo.chat.confirmTool(confId, approved)
+  announce(approved ? 'Ação aprovada.' : 'Ação recusada.')
 }
 
 async function selectProfile(profile: PingoProfileId) {
@@ -389,6 +442,7 @@ function toggleSettings() {
   showSettings.value = !showSettings.value
   if (showSettings.value) {
     syncSettingsDraft()
+    void refreshMcpState()
   } else {
     void nextTick(() => {
       composer.value?.focus()
@@ -634,7 +688,27 @@ function onKeyDown(event: KeyboardEvent) {
 function handleChatEvent(event: PingoChatEvent) {
   if (activeRequestId.value && event.requestId !== activeRequestId.value) return
 
+  if (event.type === 'tool_confirm') {
+    pendingToolConfirm.value = {
+      confirmationId: event.confirmationId,
+      toolName: event.toolName,
+      args: event.args,
+      summary: event.summary,
+    }
+    scrollToEnd()
+    return
+  }
+
+  if (event.type === 'tool_result') {
+    activeToolNotice.value = event.ok
+      ? `Ferramenta executada: ${event.toolName}`
+      : `Ferramenta ${event.toolName}: ${event.error || 'não executada'}`
+    void refreshMcpState()
+    return
+  }
+
   if (event.type === 'delta') {
+    activeToolNotice.value = ''
     const existing = messages.value.find((m) => m.id === event.messageId)
     if (existing) {
       existing.text += event.content
@@ -649,11 +723,15 @@ function handleChatEvent(event: PingoChatEvent) {
     busy.value = false
     activeRequestId.value = null
     streamingMessageId.value = null
+    pendingToolConfirm.value = null
+    activeToolNotice.value = ''
     lastMetrics.value = event.metrics
-    if (event.sources && event.sources.length > 0) {
-      const target = messages.value.find((m) => m.id === event.messageId)
-      if (target) target.sources = event.sources
+    const target = messages.value.find((m) => m.id === event.messageId)
+    if (target) {
+      if (event.sources && event.sources.length > 0) target.sources = event.sources
+      if (event.toolsUsed && event.toolsUsed.length > 0) target.toolsUsed = event.toolsUsed
     }
+    void refreshMcpState()
     mood.value = 'happy'
     canRetry.value = false
     error.value = ''
@@ -667,6 +745,8 @@ function handleChatEvent(event: PingoChatEvent) {
     busy.value = false
     activeRequestId.value = null
     streamingMessageId.value = null
+    pendingToolConfirm.value = null
+    activeToolNotice.value = ''
     const existing = messages.value.find((m) => m.id === event.messageId)
     if (existing && !existing.text.trim()) {
       messages.value = messages.value.filter((m) => m.id !== event.messageId)
@@ -817,6 +897,20 @@ onMounted(async () => {
         // Mantém estado padrão
       }
     }
+    if (window.pingo.mcp) {
+      unsubscribeReminder = window.pingo.mcp.onReminderFired((reminder) => {
+        firedReminderNotice.value = reminder
+        mcpState.value = {
+          ...mcpState.value,
+          reminders: mcpState.value.reminders.filter((r) => r.id !== reminder.id),
+        }
+        void refreshMcpState()
+        if (!muted.value) {
+          announce(`Lembrete: ${reminder.title}`)
+        }
+      })
+      await refreshMcpState()
+    }
   }
   if (expanded.value) {
     await nextTick()
@@ -829,6 +923,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyDown)
   if (unsubscribeState) unsubscribeState()
   if (unsubscribeChat) unsubscribeChat()
+  if (unsubscribeReminder) unsubscribeReminder()
   if (replyTimer) clearTimeout(replyTimer)
   clearMoodTimer()
   if (dragFrameId !== undefined) cancelAnimationFrame(dragFrameId)
@@ -894,7 +989,7 @@ onBeforeUnmount(() => {
       </div>
 
       <section v-if="showSettings" class="settings" aria-label="Configurações do Pingo">
-        <div class="segmented" role="tablist" aria-label="Seções de configuração">
+        <div class="segmented segmented--three" role="tablist" aria-label="Seções de configuração">
           <button
             type="button"
             role="tab"
@@ -913,7 +1008,17 @@ onBeforeUnmount(() => {
             :aria-selected="settingsTab === 'context'"
             @click="settingsTab = 'context'"
           >
-            Contexto &amp; Memória
+            Contexto
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="segmented__btn"
+            :class="{ 'segmented__btn--active': settingsTab === 'tools' }"
+            :aria-selected="settingsTab === 'tools'"
+            @click="settingsTab = 'tools'; refreshMcpState()"
+          >
+            Ferramentas
           </button>
         </div>
 
@@ -1047,7 +1152,7 @@ onBeforeUnmount(() => {
           <p v-if="formattedMetrics" class="settings__metrics">Última resposta: {{ formattedMetrics }}</p>
         </template>
 
-        <template v-else>
+        <template v-else-if="settingsTab === 'context'">
           <div class="settings__field">
             <span class="settings__label">Perfil ativo (isolado)</span>
             <div class="segmented" role="group" aria-label="Perfil de contexto">
@@ -1196,6 +1301,51 @@ onBeforeUnmount(() => {
           <p v-if="contextError" class="settings__feedback settings__feedback--error" role="alert">{{ contextError }}</p>
           <p v-else-if="contextFeedback" class="settings__feedback settings__feedback--ok" role="status">{{ contextFeedback }}</p>
         </template>
+
+        <template v-else-if="settingsTab === 'tools'">
+          <div class="settings__field">
+            <span class="settings__label">Ferramentas locais (MCP STDIO)</span>
+            <div class="memory-list">
+              <label v-for="tool in mcpState.tools" :key="tool.name" class="tool-toggle">
+                <input
+                  type="checkbox"
+                  :checked="tool.enabled"
+                  :disabled="!hasNativeBridge"
+                  @change="toggleMcpTool(tool.name, ($event.target as HTMLInputElement).checked)"
+                />
+                <span class="tool-toggle__info">
+                  <strong>{{ tool.label }}</strong>
+                  <small>{{ tool.description }}{{ tool.requiresConfirmation ? ' · exige confirmação' : '' }}</small>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings__field">
+            <span class="settings__label">Lembretes pendentes ({{ mcpState.reminders.length }})</span>
+            <span class="settings__hint">Lembretes disparam notificação nativa somente enquanto o Pingo estiver aberto.</span>
+            <div v-if="mcpState.reminders.length > 0" class="memory-list">
+              <div v-for="rem in mcpState.reminders" :key="rem.id" class="memory-item">
+                <p class="memory-item__text">{{ rem.title }}</p>
+                <span class="settings__hint">{{ rem.dueAtFormatted }} · {{ rem.timezone }} (#{{ rem.id }})</span>
+                <div class="memory-item__actions">
+                  <button type="button" class="inline-btn" @click="cancelPendingReminder(rem.id)">Cancelar</button>
+                </div>
+              </div>
+            </div>
+            <span v-else class="settings__hint">Nenhum lembrete pendente.</span>
+          </div>
+
+          <div v-if="mcpState.audit.length > 0" class="settings__field">
+            <span class="settings__label">Auditoria recente (sem dados sensíveis)</span>
+            <div class="audit-list">
+              <div v-for="entry in mcpState.audit.slice(0, 8)" :key="entry.id" class="audit-item">
+                <span>{{ entry.toolName }}</span>
+                <span>{{ entry.decision }} · {{ entry.status }} · {{ entry.durationMs }}ms</span>
+              </div>
+            </div>
+          </div>
+        </template>
       </section>
 
       <template v-else>
@@ -1214,15 +1364,37 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <p>{{ message.text }}</p>
-            <div v-if="message.sources && message.sources.length > 0" class="sources" aria-label="Fontes utilizadas">
-              <span v-for="(src, idx) in message.sources" :key="idx" class="source-pill">
+            <div v-if="(message.sources && message.sources.length > 0) || (message.toolsUsed && message.toolsUsed.length > 0)" class="sources" aria-label="Fontes e ferramentas utilizadas">
+              <span v-for="(src, idx) in message.sources || []" :key="`s-${idx}`" class="source-pill">
                 {{ src.kind === 'memory' ? `Memória (${src.section})` : `${src.file} § ${src.section}` }}
+              </span>
+              <span v-for="tool in message.toolsUsed || []" :key="`t-${tool}`" class="source-pill source-pill--tool">
+                MCP: {{ tool }}
               </span>
             </div>
           </div>
-          <p v-if="busy && !messages.some((m) => m.id === streamingMessageId)" class="thinking" role="status">
+          <p v-if="activeToolNotice" class="thinking" role="status">{{ activeToolNotice }}</p>
+          <p v-else-if="busy && !messages.some((m) => m.id === streamingMessageId)" class="thinking" role="status">
             Pensando…
           </p>
+        </div>
+        <div v-if="firedReminderNotice" class="memory-confirm" role="status">
+          <span class="settings__label">Lembrete disparado</span>
+          <p class="memory-item__text">{{ firedReminderNotice.title }} ({{ firedReminderNotice.dueAtFormatted }})</p>
+          <div class="error-box__actions">
+            <button type="button" class="inline-btn" @click="firedReminderNotice = null">Fechar</button>
+          </div>
+        </div>
+        <div v-if="pendingToolConfirm" class="memory-confirm" role="alertdialog" aria-label="Confirmar ação de ferramenta">
+          <span class="settings__label">Confirmar ação ({{ pendingToolConfirm.toolName }})</span>
+          <p class="memory-item__text">{{ pendingToolConfirm.summary }}</p>
+          <code class="tool-args">{{ JSON.stringify(pendingToolConfirm.args) }}</code>
+          <div class="error-box__actions">
+            <button type="button" class="inline-btn inline-btn--primary" @click="respondToolConfirmation(true)">
+              Aprovar
+            </button>
+            <button type="button" class="inline-btn" @click="respondToolConfirmation(false)">Recusar</button>
+          </div>
         </div>
         <div v-if="pendingMemoryDraft !== null" class="memory-confirm" role="region" aria-label="Confirmar memória">
           <span class="settings__label">Autorizar nova memória ({{ contextState.activeProfile === 'work' ? 'Profissional' : 'Pessoal' }})</span>

@@ -89,8 +89,72 @@ export interface PingoChatSendResult {
 
 export type PingoChatEvent =
   | { requestId: string; messageId: string; type: 'delta'; content: string }
-  | { requestId: string; messageId: string; type: 'done'; metrics: PingoChatMetrics | null; sources?: PingoChatSource[] }
+  | {
+      requestId: string
+      messageId: string
+      type: 'tool_confirm'
+      confirmationId: string
+      toolName: string
+      args: Record<string, unknown>
+      summary: string
+    }
+  | {
+      requestId: string
+      messageId: string
+      type: 'tool_result'
+      toolName: string
+      ok: boolean
+      error?: string
+    }
+  | {
+      requestId: string
+      messageId: string
+      type: 'done'
+      metrics: PingoChatMetrics | null
+      sources?: PingoChatSource[]
+      toolsUsed?: string[]
+    }
   | { requestId: string; messageId: string; type: 'error'; code: string; message: string }
+
+export interface PingoMcpToolState {
+  name: string
+  server: string
+  group: 'system' | 'filesystem' | 'tasks'
+  label: string
+  description: string
+  risk: 'read' | 'write'
+  requiresConfirmation: boolean
+  enabled: boolean
+}
+
+export interface PingoAuditEntry {
+  id: string
+  timestamp: string
+  toolName: string
+  server: string
+  decision: string
+  status: string
+  durationMs: number
+  errorCode?: string
+}
+
+export interface PingoReminder {
+  id: string
+  title: string
+  dueAt: number
+  dueAtIso: string
+  dueAtFormatted: string
+  timezone: string
+  status: string
+  createdAt: number
+}
+
+export interface PingoMcpState {
+  tools: PingoMcpToolState[]
+  audit: PingoAuditEntry[]
+  hasAuthorizedFsRoot: boolean
+  reminders: PingoReminder[]
+}
 
 export type PingoProfileId = 'personal' | 'work'
 
@@ -153,6 +217,7 @@ declare global {
         checkHealth(): Promise<PingoChatHealth>
         send(payload: PingoChatSendPayload): Promise<PingoChatSendResult>
         cancel(requestId?: string): Promise<{ ok: boolean; cancelled: boolean }>
+        confirmTool(confirmationId: string, approved: boolean): Promise<{ ok: boolean; error?: string }>
         clearHistory(): Promise<{ ok: boolean }>
         onEvent(listener: (event: PingoChatEvent) => void): () => void
       }
@@ -169,6 +234,12 @@ declare global {
         updateMemory(id: string, text: string): Promise<PingoContextMutationResult>
         deleteMemory(id: string): Promise<PingoContextMutationResult>
         clearMemories(): Promise<PingoContextMutationResult>
+      }
+      mcp: {
+        getState(): Promise<PingoMcpState>
+        setToolEnabled(toolName: string, enabled: boolean): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
+        cancelReminder(id: string): Promise<{ ok: boolean; error?: string; state?: PingoMcpState }>
+        onReminderFired(listener: (reminder: PingoReminder) => void): () => void
       }
     }
   }

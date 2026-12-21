@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('pingo', {
     checkHealth: () => ipcRenderer.invoke('pingo:chat-check-health'),
     send: (payload) => ipcRenderer.invoke('pingo:chat-send', payload),
     cancel: (requestId) => ipcRenderer.invoke('pingo:chat-cancel', requestId),
+    confirmTool: (confirmationId, approved) =>
+      ipcRenderer.invoke('pingo:chat-confirm-tool', { confirmationId, approved }),
     clearHistory: () => ipcRenderer.invoke('pingo:chat-clear-history'),
     onEvent: (listener) => {
       if (typeof listener !== 'function') return () => {}
@@ -40,5 +42,16 @@ contextBridge.exposeInMainWorld('pingo', {
     updateMemory: (id, text) => ipcRenderer.invoke('pingo:context-update-memory', { id, text }),
     deleteMemory: (id) => ipcRenderer.invoke('pingo:context-delete-memory', id),
     clearMemories: () => ipcRenderer.invoke('pingo:context-clear-memories'),
+  },
+  mcp: {
+    getState: () => ipcRenderer.invoke('pingo:mcp-get-state'),
+    setToolEnabled: (toolName, enabled) => ipcRenderer.invoke('pingo:mcp-set-tool-enabled', { toolName, enabled }),
+    cancelReminder: (id) => ipcRenderer.invoke('pingo:mcp-cancel-reminder', id),
+    onReminderFired: (listener) => {
+      if (typeof listener !== 'function') return () => {}
+      const wrapped = (_event, reminder) => listener(reminder)
+      ipcRenderer.on('pingo:reminder-fired', wrapped)
+      return () => ipcRenderer.removeListener('pingo:reminder-fired', wrapped)
+    },
   },
 })

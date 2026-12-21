@@ -204,9 +204,10 @@ function createOllamaProvider(options = {}) {
       let tokensPerSecond = null
 
       const combined = createCombinedSignal(externalSignal, timeoutMs)
+      const requestedTools = Array.isArray(meta.tools) && meta.tools.length > 0 ? meta.tools : null
 
       try {
-        const buildRequestBody = (includeThink) => {
+        const buildRequestBody = (includeThink, includeTools) => {
           const ollamaOptions = {
             num_ctx: contextTokens,
             temperature: profile.temperature,
@@ -223,18 +224,26 @@ function createOllamaProvider(options = {}) {
           if (includeThink) {
             payload.think = profile.think
           }
+          if (includeTools && requestedTools) {
+            payload.tools = requestedTools
+          }
           return payload
         }
 
-        let response = await fetchImpl(`${endpoint}/api/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(buildRequestBody(true)),
-          signal: combined.signal,
-        })
-
+        let includeThink = true
+        let includeTools = Boolean(requestedTools)
+        let response
         let errorDetail = ''
-        if (!response.ok) {
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+          errorDetail = ''
+          response = await fetchImpl(`${endpoint}/api/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(buildRequestBody(includeThink, includeTools)),
+            signal: combined.signal,
+          })
+          if (response.ok) break
           try {
             const payload = await response.json()
             if (payload && typeof payload.error === 'string') {
@@ -243,26 +252,15 @@ function createOllamaProvider(options = {}) {
           } catch {
             // Ignora corpo não JSON
           }
-          // Modelos que não suportam o parâmetro "think" retornam 400; repete sem "think"
-          if (response.status === 400 && /think/i.test(errorDetail)) {
-            errorDetail = ''
-            response = await fetchImpl(`${endpoint}/api/chat`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(buildRequestBody(false)),
-              signal: combined.signal,
-            })
-            if (!response.ok) {
-              try {
-                const retryPayload = await response.json()
-                if (retryPayload && typeof retryPayload.error === 'string') {
-                  errorDetail = retryPayload.error
-                }
-              } catch {
-                // Ignora corpo não JSON
-              }
-            }
+          if (response.status === 400 && includeThink && /think/i.test(errorDetail)) {
+            includeThink = false
+            continue
           }
+          if (response.status === 400 && includeTools && /tools?/i.test(errorDetail)) {
+            includeTools = false
+            continue
+          }
+          break
         }
 
         if (!response.ok) {
@@ -296,6 +294,7 @@ function createOllamaProvider(options = {}) {
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
+        const collectedToolCalls = []
 
         while (true) {
           const { value, done } = await reader.read()
@@ -337,6 +336,17 @@ function createOllamaProvider(options = {}) {
               yield { type: 'delta', content: delta }
             }
 
+            if (Array.isArray(chunk?.message?.tool_calls) && chunk.message.tool_calls.length > 0) {
+              for (const tc of chunk.message.tool_calls) {
+                if (tc?.function?.name) {
+                  collectedToolCalls.push({
+                    name: String(tc.function.name),
+                    arguments: tc.function.arguments ?? {},
+                  })
+                }
+              }
+            }
+
             if (chunk.done) {
               if (typeof chunk.prompt_eval_count === 'number') {
                 promptTokens = chunk.prompt_eval_count
@@ -353,6 +363,10 @@ function createOllamaProvider(options = {}) {
               }
             }
           }
+        }
+
+        if (collectedToolCalls.length > 0) {
+          yield { type: 'tool_calls', calls: collectedToolCalls }
         }
 
         const totalMs = Math.max(1, Math.round(performance.now() - startedAt))
@@ -454,6 +468,10 @@ function createDemoProvider(options = {}) {
           }
           yield { type: 'delta', content: word }
         }
+        if (collectedToolCalls.length > 0) {
+          yield { type: 'tool_calls', calls: collectedToolCalls }
+        }
+
         const totalMs = Math.max(1, Math.round(performance.now() - startedAt))
         const ttftMs = firstTokenAt !== null ? Math.max(1, Math.round(firstTokenAt - startedAt)) : totalMs
         yield {
