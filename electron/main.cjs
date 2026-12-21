@@ -1,28 +1,303 @@
-const { app, BrowserWindow, ipcMain, screen } = require('electron')
+const { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, screen, Tray } = require('electron')
 const path = require('node:path')
+const {
+  DEFAULT_VISUAL_STATE,
+  SHORTCUT_PRESETS,
+  computeMovedBounds,
+  computeResizedBounds,
+  ensureBoundsVisible,
+  getDefaultBounds,
+  isValidShortcut,
+  loadVisualState,
+  resolveInitialBounds,
+  saveVisualState,
+  validateMoveDelta,
+} = require('./window-state.cjs')
+const { createTrayIconBitmap } = require('./tray-icon.cjs')
 
 const DEV_URL = 'http://127.0.0.1:5173'
-const compact = { width: 112, height: 116 }
-const expanded = { width: 388, height: 530 }
 let mainWindow
+let tray
+let stateFilePath
+let visualState = { ...DEFAULT_VISUAL_STATE }
+let activeShortcut = ''
+let saveTimer
 
-function resizeWindow(win, isExpanded) {
-  const old = win.getBounds()
-  const area = screen.getDisplayMatching(old).workArea
-  const size = isExpanded ? expanded : compact
-  const width = Math.min(area.width, size.width)
-  const height = Math.min(area.height, size.height)
-  const x = Math.max(area.x, Math.min(old.x + old.width - width, area.x + area.width - width))
-  const y = Math.max(area.y, Math.min(old.y + old.height - height, area.y + area.height - height))
-  win.setBounds({ x, y, width, height })
+function getPublicState() {
+  return {
+    expanded: visualState.expanded,
+    muted: visualState.muted,
+    shortcut: visualState.shortcut,
+    shortcutActive: Boolean(activeShortcut && activeShortcut === visualState.shortcut),
+  }
+}
+
+function persistStateNow() {
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = undefined
+  }
+  if (!stateFilePath) return
+  try {
+    saveVisualState(stateFilePath, visualState)
+  } catch (err) {
+    console.error('Falha ao salvar estado visual:', err)
+  }
+}
+
+function schedulePersistState() {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    saveTimer = undefined
+    persistStateNow()
+  }, 250)
+}
+
+function broadcastState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('pingo:state-changed', getPublicState())
+  }
+  updateTrayMenu()
+}
+
+function assertAuthorizedSender(event) {
+  if (
+    !mainWindow ||
+    mainWindow.isDestroyed() ||
+    event.sender !== mainWindow.webContents ||
+    event.senderFrame !== mainWindow.webContents.mainFrame
+  ) {
+    throw new Error('IPC não autorizado')
+  }
+}
+
+function syncBoundsFromWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const bounds = mainWindow.getBounds()
+  visualState.x = bounds.x
+  visualState.y = bounds.y
+}
+
+function setExpandedState(nextExpanded, options = {}) {
+  const { focusOnExpand = false } = options
+  if (!mainWindow || mainWindow.isDestroyed()) return getPublicState()
+  const currentBounds = mainWindow.getBounds()
+  const display = screen.getDisplayMatching(currentBounds)
+  const nextBounds = computeResizedBounds(currentBounds, nextExpanded, display.workArea)
+  visualState.expanded = nextExpanded
+  visualState.x = nextBounds.x
+  visualState.y = nextBounds.y
+  mainWindow.setBounds(nextBounds)
+  if (nextExpanded) {
+    if (focusOnExpand) {
+      mainWindow.show()
+      mainWindow.focus()
+    } else if (!mainWindow.isVisible()) {
+      mainWindow.showInactive()
+    }
+  }
+  persistStateNow()
+  broadcastState()
+  return getPublicState()
+}
+
+function setMutedState(nextMuted) {
+  visualState.muted = nextMuted
+  persistStateNow()
+  broadcastState()
+  return getPublicState()
+}
+
+function resetWindowPosition() {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const primaryWorkArea = screen.getPrimaryDisplay().workArea
+  const nextBounds = getDefaultBounds(visualState.expanded, primaryWorkArea)
+  visualState.x = nextBounds.x
+  visualState.y = nextBounds.y
+  mainWindow.setBounds(nextBounds)
+  persistStateNow()
+}
+
+function ensureWindowVisibleOnDisplays() {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const currentBounds = mainWindow.getBounds()
+  const displays = screen.getAllDisplays()
+  const primaryWorkArea = screen.getPrimaryDisplay().workArea
+  const safeBounds = ensureBoundsVisible(currentBounds, displays, primaryWorkArea)
+  if (
+    safeBounds.x !== currentBounds.x ||
+    safeBounds.y !== currentBounds.y ||
+    safeBounds.width !== currentBounds.width ||
+    safeBounds.height !== currentBounds.height
+  ) {
+    visualState.x = safeBounds.x
+    visualState.y = safeBounds.y
+    mainWindow.setBounds(safeBounds)
+    schedulePersistState()
+  }
+}
+
+function registerShortcut(accelerator) {
+  if (activeShortcut) {
+    globalShortcut.unregister(activeShortcut)
+    activeShortcut = ''
+  }
+  if (!accelerator) {
+    return { ok: true, shortcutActive: false }
+  }
+  try {
+    const registered = globalShortcut.register(accelerator, () => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        createWindow()
+        return
+      }
+      const next = !visualState.expanded
+      setExpandedState(next, { focusOnExpand: next })
+    })
+    if (!registered) {
+      return {
+        ok: false,
+        shortcutActive: false,
+        error: 'Atalho indisponível ou já usado por outro aplicativo.',
+      }
+    }
+    activeShortcut = accelerator
+    return { ok: true, shortcutActive: true }
+  } catch {
+    return {
+      ok: false,
+      shortcutActive: false,
+      error: 'Não foi possível registrar este atalho.',
+    }
+  }
+}
+
+function setShortcutState(nextShortcut) {
+  const clean = nextShortcut.trim()
+  const result = registerShortcut(clean)
+  if (result.ok) {
+    visualState.shortcut = clean
+    persistStateNow()
+  }
+  broadcastState()
+  return {
+    ...result,
+    ...getPublicState(),
+  }
+}
+
+function updateTrayMenu() {
+  if (!tray || tray.isDestroyed()) return
+  tray.setToolTip(
+    visualState.muted
+      ? 'Pingo — Modo silencioso ativo'
+      : 'Pingo — Seu pequeno grande assistente',
+  )
+  const shortcutSubmenu = SHORTCUT_PRESETS.map((preset) => ({
+    label: preset.label,
+    type: 'radio',
+    checked: visualState.shortcut === preset.accelerator,
+    click: () => {
+      setShortcutState(preset.accelerator)
+    },
+  }))
+  const menu = Menu.buildFromTemplate([
+    {
+      label: visualState.expanded ? 'Recolher Pingo' : 'Abrir Pingo',
+      accelerator: activeShortcut || undefined,
+      click: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) {
+          createWindow()
+          return
+        }
+        const next = !visualState.expanded
+        setExpandedState(next, { focusOnExpand: next })
+      },
+    },
+    {
+      label: 'Modo silencioso (Não perturbe)',
+      type: 'checkbox',
+      checked: visualState.muted,
+      click: (menuItem) => {
+        setMutedState(menuItem.checked)
+      },
+    },
+    {
+      label: 'Atalho global',
+      submenu: shortcutSubmenu,
+    },
+    {
+      label: 'Reposicionar na tela',
+      click: () => {
+        resetWindowPosition()
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Sair do Pingo',
+      click: () => {
+        app.quit()
+      },
+    },
+  ])
+  tray.setContextMenu(menu)
+}
+
+function setupTray() {
+  const bitmap = createTrayIconBitmap(36)
+  const icon = nativeImage.createFromBitmap(bitmap.buffer, {
+    width: bitmap.width,
+    height: bitmap.height,
+    scaleFactor: bitmap.scaleFactor,
+  })
+  if (process.platform === 'darwin') {
+    icon.setTemplateImage(true)
+  }
+  tray = new Tray(icon)
+  updateTrayMenu()
+}
+
+function setupApplicationMenu() {
+  if (process.platform !== 'darwin') return
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'Pingo',
+      submenu: [
+        { role: 'hide', label: 'Ocultar Pingo' },
+        { role: 'hideOthers', label: 'Ocultar Outros' },
+        { role: 'unhide', label: 'Mostrar Tudo' },
+        { type: 'separator' },
+        { role: 'quit', label: 'Sair do Pingo' },
+      ],
+    },
+    {
+      label: 'Editar',
+      submenu: [
+        { role: 'undo', label: 'Desfazer' },
+        { role: 'redo', label: 'Refazer' },
+        { type: 'separator' },
+        { role: 'cut', label: 'Recortar' },
+        { role: 'copy', label: 'Copiar' },
+        { role: 'paste', label: 'Colar' },
+        { role: 'selectAll', label: 'Selecionar Tudo' },
+      ],
+    },
+  ])
+  Menu.setApplicationMenu(menu)
 }
 
 function createWindow() {
-  const area = screen.getPrimaryDisplay().workArea
+  const displays = screen.getAllDisplays()
+  const primaryWorkArea = screen.getPrimaryDisplay().workArea
+  const initialBounds = resolveInitialBounds(visualState, displays, primaryWorkArea)
+  visualState.x = initialBounds.x
+  visualState.y = initialBounds.y
+
   const win = new BrowserWindow({
-    ...expanded,
-    x: Math.max(area.x, area.x + area.width - expanded.width - 20),
-    y: Math.max(area.y, area.y + area.height - expanded.height - 20),
+    x: initialBounds.x,
+    y: initialBounds.y,
+    width: initialBounds.width,
+    height: initialBounds.height,
     title: 'Pingo',
     frame: false,
     transparent: true,
@@ -37,31 +312,117 @@ function createWindow() {
       sandbox: true,
     },
   })
+
   mainWindow = win
+  win.setAlwaysOnTop(true, 'floating')
+  if (process.platform === 'darwin') {
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  }
+
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-  win.once('ready-to-show', () => win.show())
-  win.on('closed', () => { if (mainWindow === win) mainWindow = undefined })
+
+  win.once('ready-to-show', () => {
+    if (visualState.expanded) win.show()
+    else win.showInactive()
+  })
+
+  win.on('moved', () => {
+    syncBoundsFromWindow()
+    schedulePersistState()
+  })
+
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = undefined
+  })
 
   const dev = !app.isPackaged && process.env.PINGO_DEV === '1'
   if (dev) win.loadURL(DEV_URL)
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
 }
 
-app.whenReady().then(() => {
-  ipcMain.handle('pingo:set-expanded', (event, isExpanded) => {
-    if (!mainWindow || mainWindow.isDestroyed() ||
-        event.sender !== mainWindow.webContents ||
-        event.senderFrame !== mainWindow.webContents.mainFrame ||
-        typeof isExpanded !== 'boolean') {
-      throw new Error('IPC não autorizado')
-    }
-    resizeWindow(mainWindow, isExpanded)
+function registerIpcHandlers() {
+  ipcMain.handle('pingo:get-state', (event) => {
+    assertAuthorizedSender(event)
+    return getPublicState()
   })
+
+  ipcMain.handle('pingo:set-expanded', (event, isExpanded) => {
+    assertAuthorizedSender(event)
+    if (typeof isExpanded !== 'boolean') {
+      throw new Error('Parâmetro inválido para expansão')
+    }
+    return setExpandedState(isExpanded)
+  })
+
+  ipcMain.handle('pingo:set-muted', (event, isMuted) => {
+    assertAuthorizedSender(event)
+    if (typeof isMuted !== 'boolean') {
+      throw new Error('Parâmetro inválido para modo silencioso')
+    }
+    return setMutedState(isMuted)
+  })
+
+  ipcMain.handle('pingo:set-shortcut', (event, shortcut) => {
+    assertAuthorizedSender(event)
+    if (!isValidShortcut(shortcut)) {
+      throw new Error('Atalho inválido')
+    }
+    return setShortcutState(shortcut)
+  })
+
+  ipcMain.handle('pingo:move-by', (event, payload) => {
+    assertAuthorizedSender(event)
+    const delta = validateMoveDelta(payload)
+    if (!delta) {
+      throw new Error('Deslocamento inválido')
+    }
+    const currentBounds = mainWindow.getBounds()
+    const displays = screen.getAllDisplays()
+    const primaryWorkArea = screen.getPrimaryDisplay().workArea
+    const nextBounds = computeMovedBounds(currentBounds, delta.dx, delta.dy, displays, primaryWorkArea)
+    visualState.x = nextBounds.x
+    visualState.y = nextBounds.y
+    mainWindow.setBounds(nextBounds)
+    schedulePersistState()
+  })
+
+  ipcMain.handle('pingo:reset-position', (event) => {
+    assertAuthorizedSender(event)
+    resetWindowPosition()
+  })
+}
+
+app.whenReady().then(() => {
+  stateFilePath = path.join(app.getPath('userData'), 'window-state.json')
+  visualState = loadVisualState(stateFilePath)
+
+  setupApplicationMenu()
+  registerIpcHandlers()
   createWindow()
+  setupTray()
+  registerShortcut(visualState.shortcut)
+  updateTrayMenu()
+
+  screen.on('display-removed', ensureWindowVisibleOnDisplays)
+  screen.on('display-metrics-changed', ensureWindowVisibleOnDisplays)
+
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow()
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show()
+    }
   })
 })
+
+app.on('before-quit', () => {
+  persistStateNow()
+})
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll()
+})
+
 app.on('window-all-closed', () => app.quit())

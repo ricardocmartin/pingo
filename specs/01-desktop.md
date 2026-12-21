@@ -1,5 +1,5 @@
 # Fase 01 — Desktop e personagem
-Status: **fundação iniciada, não concluída**. Código inicial: janela frameless/transparente/always-on-top; chat determinístico e mascote CSS; expansão/recolhimento via IPC; preview web; testes da resposta simulada.
+Status: **implementação concluída; aguardando validação manual no macOS**. Código inclui janela frameless/transparente/always-on-top com suporte a Spaces/monitores, persistência de estado visual em `userData`, tray/menu nativo, atalho global configurável, modo silencioso, drag no modo compacto, foco/Escape/reduced-motion e 16 testes unitários passando.
 
 ## Objetivo
 Antes de adicionar inteligência, o Pingo deve ser agradável, discreto e útil como demonstração visual.
@@ -17,15 +17,15 @@ Antes de adicionar inteligência, o Pingo deve ser agradável, discreto e útil 
 - [x] Tokens, mascote original CSS, chat simulado e indicação de demo.
 - [x] IPC específico para ajustar tamanho; isolamento básico.
 - [ ] Verificar janela e posicionamento no Mac real, inclusive diferentes Spaces/monitores.
-- [ ] Tray/menu nativo, atalho, modo silencioso e acessível.
-- [ ] Ajustar drag também no modo compacto e persistir posição/estado visual.
-- [ ] Revisar foco, erros, teclado, layout e comportamento quando recolhido.
-- [ ] Testes de UI/IPC e checklist manual real.
+- [x] Tray/menu nativo, atalho, modo silencioso e acessível.
+- [x] Ajustar drag também no modo compacto e persistir posição/estado visual.
+- [x] Revisar foco, erros, teclado, layout e comportamento quando recolhido.
+- [ ] Testes de UI/IPC e checklist manual real (16 testes unitários aprovados; falta validar checklist manual no macOS).
 
-## Validação da fundação
-- Dependências instaladas com o binário Electron omitido no ambiente de build; lockfile gerado.
-- Cinco testes unitários, checagem de tipos e build do renderer aprovados.
-- A janela nativa, layout visual e comportamento de IPC ainda precisam ser validados no macOS.
+## Validação
+- `npm ci` + binário Electron instalados no macOS.
+- `npm run check` aprovado: 16 testes unitários (`mock-reply` + `window-state` + `tray-icon`), `vue-tsc --noEmit` e `vite build`.
+- App nativo iniciado via `npm start`; aguardando confirmação do checklist manual no macOS pelo usuário.
 
 ## Critérios de aceite
 1. Abrir app sem internet/Ollama; chat e mascote aparecem.

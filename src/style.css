@@ -17,16 +17,31 @@ html, body, #app { margin: 0; width: 100%; height: 100%; overflow: hidden; backg
 button, input { font: inherit; }
 button { cursor: pointer; }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--yellow); outline-offset: 3px; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 .desktop { display: flex; flex-direction: column; align-items: flex-end; justify-content: flex-end; width: 100%; height: 100%; padding: 12px; gap: 8px; }
 .panel { display: flex; flex-direction: column; width: min(100%, 366px); max-height: 414px; min-height: 0; flex: 1; background: var(--petrol); border: 1px solid #42606a; border-radius: 22px; overflow: hidden; box-shadow: 0 8px 22px #001e2944; }
 .panel__header { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 4px; }
+.panel__actions { display: flex; align-items: center; gap: 6px; }
 .drag { -webkit-app-region: drag; }
 .no-drag { -webkit-app-region: no-drag; }
 .brand { display: flex; gap: 8px; align-items: center; font-size: 23px; letter-spacing: -.065em; }
 .brand__dot { width: 10px; height: 10px; border-radius: 50%; background: var(--mint); }
-.icon-button { border: 1px solid #45636c; border-radius: 10px; color: var(--off-white); background: transparent; width: 32px; height: 32px; font-size: 22px; line-height: 1; }
+.icon-button { display: grid; place-items: center; border: 1px solid #45636c; border-radius: 10px; color: var(--off-white); background: transparent; width: 32px; height: 32px; font-size: 22px; line-height: 1; }
+.icon-button--mute { font-size: 14px; }
+.icon-button--active { border-color: var(--yellow); color: var(--yellow); background: #ffd1661a; }
 .status { padding: 3px 16px 13px; display: flex; gap: 7px; align-items: center; color: var(--muted); font-size: 12px; }
-.status span { width: 6px; height: 6px; background: var(--yellow); border-radius: 50%; }
+.status span { width: 6px; height: 6px; background: var(--yellow); border-radius: 50%; flex: none; }
+.status--muted span { background: var(--muted); }
 .history { padding: 0 14px 12px; overflow-y: auto; min-height: 0; flex: 1; display: flex; flex-direction: column; gap: 10px; }
 .message { padding: 10px 12px; border-radius: 14px; max-width: 90%; overflow-wrap: anywhere; background: var(--panel); }
 .message--user { align-self: flex-end; background: #28564e; }
@@ -41,8 +56,10 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--yellow); ou
 .send:disabled { opacity: .45; cursor: not-allowed; }
 .panel__footer { color: var(--muted); margin: 10px 14px 12px; font-size: 11px; text-align: center; }
 .error { margin: 7px 14px; color: var(--yellow); font-size: 12px; }
-.mascot-button { width: 88px; height: 88px; display: grid; place-items: center; border-radius: 50%; border: 0; background: transparent; flex: none; }
+.mascot-button { width: 88px; height: 88px; display: grid; place-items: center; border-radius: 50%; border: 0; background: transparent; flex: none; touch-action: none; }
+.mascot-button--dragging { cursor: grabbing; }
 .mascot { display: block; position: relative; width: 70px; height: 70px; border-radius: 55% 52% 52% 17%; transform: rotate(-45deg); background: var(--mint); box-shadow: -3px 4px 9px #102e3655, inset -5px -6px 0 #40a995; animation: float 3.2s ease-in-out infinite; }
+.mascot--muted { opacity: 0.86; }
 .mascot__shine { position: absolute; top: 10%; left: 28%; width: 22%; height: 10%; background: #ffffff55; border-radius: 50%; }
 .mascot__face { position: absolute; inset: 0; transform: rotate(45deg); display: grid; place-content: center; justify-items: center; gap: 5px; padding-top: 8px; }
 .mascot__eyes { display: flex; gap: 15px; }
@@ -51,6 +68,10 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--yellow); ou
 .mascot--thinking .mascot__eyes i { height: 3px; margin: 4px 0 5px; }
 .mascot--thinking .mascot__mouth { width: 4px; height: 4px; border: 0; background: var(--petrol); border-radius: 100%; }
 .mascot--happy .mascot__eyes i { border: 2px solid var(--petrol); border-bottom: 0; background: transparent; width: 10px; height: 8px; }
+.mascot--error .mascot__mouth { width: 12px; height: 6px; border: 2px solid var(--petrol); border-bottom: 0; border-radius: 9px 9px 0 0; margin-top: 2px; }
 .mascot-button:hover .mascot { filter: brightness(1.08); }
 @keyframes float { 0%, 100% { transform: translateY(1px) rotate(-45deg); } 50% { transform: translateY(-4px) rotate(-45deg); } }
-@media (prefers-reduced-motion: reduce) { .mascot { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .mascot { animation: none; }
+  * { transition-duration: 0.001ms !important; animation-duration: 0.001ms !important; }
+}
