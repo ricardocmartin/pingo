@@ -15,6 +15,7 @@ export interface PingoShortcutResult extends PingoDesktopState {
 
 export type PingoChatMode = 'ollama' | 'demo'
 export type PingoResponseMode = 'fast' | 'default' | 'ultra'
+export type PingoThinkMode = 'auto' | 'on' | 'off'
 
 export interface PingoChatConfig {
   mode: PingoChatMode
@@ -24,6 +25,13 @@ export interface PingoChatConfig {
   contextTokens: number
   persistHistory: boolean
   timeoutMs: number
+  systemPrompt: string
+  voicePrompt: string
+  temperature: number | null
+  topP: number | null
+  repeatPenalty: number | null
+  maxTokens: number | null
+  thinkMode: PingoThinkMode
 }
 
 export interface PingoChatSource {

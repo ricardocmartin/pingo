@@ -43,6 +43,19 @@ type PendingToolConfirm = {
 
 const DRAG_THRESHOLD_PX = 5
 
+const DEFAULT_AGENT_PROMPT = [
+  'Você é o Pingo, um companheiro desktop local-first, simpático, discreto e objetivo.',
+  'Responda sempre em português do Brasil, de forma clara, natural e concisa.',
+].join('\n')
+
+const DEFAULT_VOICE_PROMPT = [
+  'MODO VOZ ATIVO — gere texto em formato de fala humana natural (vai ser lido em voz alta):',
+  '- Fale como em uma conversa falada de verdade: frases curtas, diretas e fluidas.',
+  '- Use pausas naturais com vírgulas ou reticências ("...") e pequenas marcas de fala quando fizer sentido (ex.: "olha,", "bom,", "ah!"), sem exagerar.',
+  '- Exemplo de estilo desejado: "Olá, bom dia! Vamos sim, hum... Sobre o que você quer conversar?"',
+  '- Nunca use formatação Markdown, asteriscos, listas numeradas, tabelas, emojis ou URLs longas.',
+].join('\n')
+
 const DEFAULT_CONFIG: PingoChatConfig = {
   mode: 'demo',
   endpoint: 'http://127.0.0.1:11434',
@@ -51,6 +64,13 @@ const DEFAULT_CONFIG: PingoChatConfig = {
   contextTokens: 4096,
   persistHistory: false,
   timeoutMs: 60000,
+  systemPrompt: DEFAULT_AGENT_PROMPT,
+  voicePrompt: DEFAULT_VOICE_PROMPT,
+  temperature: null,
+  topP: null,
+  repeatPenalty: null,
+  maxTokens: null,
+  thinkMode: 'auto',
 }
 
 const GREETING_MESSAGE: UiMessage = {
@@ -142,14 +162,16 @@ const naturalState = ref<PingoNaturalState>({
     engine: 'kokoro',
     enabled: false,
     voice: '',
-    kokoroVoice: 'pf_dora',
+    kokoroVoice: 'blend:pf_dora:0.7,af_heart:0.3',
     kokoroSpeed: 1.05,
     pauseMs: 60,
     kokoroReady: false,
     kokoroDownloading: false,
     kokoroError: null,
     kokoroVoices: [
+      { name: 'blend:pf_dora:0.7,af_heart:0.3', locale: 'pt-br', label: 'Dora Calorosa (Blend · PT-BR)' },
       { name: 'pf_dora', locale: 'pt-br', label: 'Dora (Feminina · PT-BR)' },
+      { name: 'blend:pm_alex:0.7,am_michael:0.3', locale: 'pt-br', label: 'Alex Expressivo (Blend · PT-BR)' },
       { name: 'pm_alex', locale: 'pt-br', label: 'Alex (Masculina · PT-BR)' },
       { name: 'pm_santa', locale: 'pt-br', label: 'Santa (Masculina · PT-BR)' },
     ],
@@ -1083,6 +1105,14 @@ async function saveSettings() {
       responseMode: settingsDraft.value.responseMode,
       contextTokens: Number(settingsDraft.value.contextTokens),
       persistHistory: settingsDraft.value.persistHistory,
+      timeoutMs: Number(settingsDraft.value.timeoutMs),
+      systemPrompt: settingsDraft.value.systemPrompt,
+      voicePrompt: settingsDraft.value.voicePrompt,
+      temperature: settingsDraft.value.temperature,
+      topP: settingsDraft.value.topP,
+      repeatPenalty: settingsDraft.value.repeatPenalty,
+      maxTokens: settingsDraft.value.maxTokens ? Number(settingsDraft.value.maxTokens) : null,
+      thinkMode: settingsDraft.value.thinkMode,
     })
     if (!res.ok) {
       settingsError.value = res.error || 'Não consegui salvar as configurações.'
@@ -1828,6 +1858,213 @@ onBeforeUnmount(() => {
                 <option :value="8192">8192 tokens</option>
               </select>
             </label>
+
+            <div class="settings__field">
+              <div class="message__top">
+                <span class="settings__label">Prompt do agente (personalidade)</span>
+                <button
+                  type="button"
+                  class="inline-btn"
+                  :disabled="!hasNativeBridge"
+                  @click="settingsDraft.systemPrompt = DEFAULT_AGENT_PROMPT"
+                >
+                  Restaurar padrão
+                </button>
+              </div>
+              <textarea
+                v-model="settingsDraft.systemPrompt"
+                class="settings__textarea"
+                rows="4"
+                maxlength="4000"
+                :disabled="!hasNativeBridge"
+                placeholder="Descreva como o Pingo deve se comportar, tom de voz, estilo de resposta…"
+              />
+              <span class="settings__hint">
+                As regras de segurança, privacidade e uso de ferramentas continuam protegidas pelo core.
+              </span>
+            </div>
+
+            <div class="settings__field">
+              <div class="message__top">
+                <span class="settings__label">Prompt do Modo Voz</span>
+                <button
+                  type="button"
+                  class="inline-btn"
+                  :disabled="!hasNativeBridge"
+                  @click="settingsDraft.voicePrompt = DEFAULT_VOICE_PROMPT"
+                >
+                  Restaurar padrão
+                </button>
+              </div>
+              <textarea
+                v-model="settingsDraft.voicePrompt"
+                class="settings__textarea"
+                rows="4"
+                maxlength="2000"
+                :disabled="!hasNativeBridge"
+                placeholder="Instruções extras aplicadas apenas quando o Modo Voz estiver ativo…"
+              />
+            </div>
+
+            <div class="settings__field">
+              <div class="message__top">
+                <span class="settings__label">Parâmetros avançados do modelo</span>
+                <button
+                  type="button"
+                  class="inline-btn"
+                  :disabled="!hasNativeBridge"
+                  @click="
+                    settingsDraft.temperature = null;
+                    settingsDraft.topP = null;
+                    settingsDraft.repeatPenalty = null;
+                    settingsDraft.maxTokens = null;
+                    settingsDraft.thinkMode = 'auto';
+                    settingsDraft.timeoutMs = 60000;
+                  "
+                >
+                  Resetar p/ Auto
+                </button>
+              </div>
+
+              <div class="segmented segmented--three" role="group" aria-label="Raciocínio interno (think)">
+                <button
+                  type="button"
+                  class="segmented__btn"
+                  :class="{ 'segmented__btn--active': settingsDraft.thinkMode === 'auto' }"
+                  :disabled="!hasNativeBridge"
+                  @click="settingsDraft.thinkMode = 'auto'"
+                >
+                  Think: Auto
+                </button>
+                <button
+                  type="button"
+                  class="segmented__btn"
+                  :class="{ 'segmented__btn--active': settingsDraft.thinkMode === 'off' }"
+                  :disabled="!hasNativeBridge"
+                  @click="settingsDraft.thinkMode = 'off'"
+                >
+                  Think: Off
+                </button>
+                <button
+                  type="button"
+                  class="segmented__btn"
+                  :class="{ 'segmented__btn--active': settingsDraft.thinkMode === 'on' }"
+                  :disabled="!hasNativeBridge"
+                  @click="settingsDraft.thinkMode = 'on'"
+                >
+                  Think: On
+                </button>
+              </div>
+
+              <div class="inline-row">
+                <span class="settings__hint" style="min-width: 118px">
+                  Temperatura: {{ settingsDraft.temperature === null ? 'Auto' : settingsDraft.temperature.toFixed(2) }}
+                </span>
+                <input
+                  type="range"
+                  min="0"
+                  max="1.5"
+                  step="0.05"
+                  :value="settingsDraft.temperature ?? 0.7"
+                  aria-label="Temperatura do modelo"
+                  class="volume-slider"
+                  :disabled="!hasNativeBridge"
+                  @input="settingsDraft.temperature = Number(($event.target as HTMLInputElement).value)"
+                />
+                <button
+                  v-if="settingsDraft.temperature !== null"
+                  type="button"
+                  class="inline-btn"
+                  @click="settingsDraft.temperature = null"
+                >
+                  Auto
+                </button>
+              </div>
+
+              <div class="inline-row">
+                <span class="settings__hint" style="min-width: 118px">
+                  Top-P: {{ settingsDraft.topP === null ? 'Auto' : settingsDraft.topP.toFixed(2) }}
+                </span>
+                <input
+                  type="range"
+                  min="0.1"
+                  max="1"
+                  step="0.05"
+                  :value="settingsDraft.topP ?? 0.9"
+                  aria-label="Top-P do modelo"
+                  class="volume-slider"
+                  :disabled="!hasNativeBridge"
+                  @input="settingsDraft.topP = Number(($event.target as HTMLInputElement).value)"
+                />
+                <button
+                  v-if="settingsDraft.topP !== null"
+                  type="button"
+                  class="inline-btn"
+                  @click="settingsDraft.topP = null"
+                >
+                  Auto
+                </button>
+              </div>
+
+              <div class="inline-row">
+                <span class="settings__hint" style="min-width: 118px">
+                  Repetição: {{ settingsDraft.repeatPenalty === null ? 'Auto' : settingsDraft.repeatPenalty.toFixed(2) }}
+                </span>
+                <input
+                  type="range"
+                  min="1"
+                  max="1.5"
+                  step="0.05"
+                  :value="settingsDraft.repeatPenalty ?? 1.1"
+                  aria-label="Penalidade de repetição"
+                  class="volume-slider"
+                  :disabled="!hasNativeBridge"
+                  @input="settingsDraft.repeatPenalty = Number(($event.target as HTMLInputElement).value)"
+                />
+                <button
+                  v-if="settingsDraft.repeatPenalty !== null"
+                  type="button"
+                  class="inline-btn"
+                  @click="settingsDraft.repeatPenalty = null"
+                >
+                  Auto
+                </button>
+              </div>
+
+              <div class="inline-row">
+                <label class="settings__field" style="flex: 1">
+                  <span class="settings__hint">Máx. tokens (vazio = Auto)</span>
+                  <input
+                    type="number"
+                    min="32"
+                    max="8192"
+                    step="32"
+                    class="settings__input"
+                    placeholder="Auto"
+                    :value="settingsDraft.maxTokens ?? ''"
+                    :disabled="!hasNativeBridge"
+                    @input="
+                      settingsDraft.maxTokens = ($event.target as HTMLInputElement).value
+                        ? Number(($event.target as HTMLInputElement).value)
+                        : null
+                    "
+                  />
+                </label>
+                <label class="settings__field" style="flex: 1">
+                  <span class="settings__hint">Timeout (segundos)</span>
+                  <input
+                    type="number"
+                    min="5"
+                    max="180"
+                    step="5"
+                    class="settings__input"
+                    :value="Math.round(settingsDraft.timeoutMs / 1000)"
+                    :disabled="!hasNativeBridge"
+                    @input="settingsDraft.timeoutMs = Math.max(5, Math.min(180, Number(($event.target as HTMLInputElement).value) || 60)) * 1000"
+                  />
+                </label>
+              </div>
+            </div>
           </template>
 
           <label class="settings__checkbox">

@@ -21,7 +21,9 @@ const KOKORO_VOICES_URL =
   'https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin'
 
 const KOKORO_VOICES = Object.freeze([
+  { name: 'blend:pf_dora:0.7,af_heart:0.3', locale: 'pt-br', label: 'Dora Calorosa (Blend · PT-BR)' },
   { name: 'pf_dora', locale: 'pt-br', label: 'Dora (Feminina · PT-BR)' },
+  { name: 'blend:pm_alex:0.7,am_michael:0.3', locale: 'pt-br', label: 'Alex Expressivo (Blend · PT-BR)' },
   { name: 'pm_alex', locale: 'pt-br', label: 'Alex (Masculina · PT-BR)' },
   { name: 'pm_santa', locale: 'pt-br', label: 'Santa (Masculina · PT-BR)' },
 ])
@@ -197,7 +199,7 @@ function createTtsService(options = {}) {
   let kokoroVoice =
     typeof saved.kokoroVoice === 'string' && KOKORO_VOICES.some((v) => v.name === saved.kokoroVoice)
       ? saved.kokoroVoice
-      : 'pf_dora'
+      : 'blend:pf_dora:0.7,af_heart:0.3'
   let kokoroSpeed =
     typeof saved.kokoroSpeed === 'number' && Number.isFinite(saved.kokoroSpeed)
       ? Number(Math.max(0.7, Math.min(1.4, saved.kokoroSpeed)).toFixed(2))

@@ -498,3 +498,73 @@ test('ChatService gerencia múltiplas conversas isoladas por perfil (personal vs
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('Configuração customizada de prompt, prompt de voz e parâmetros da LLM é validada, persistida e aplicada', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingo-custom-llm-'))
+  const configFilePath = path.join(tmpDir, 'chat-config.json')
+  try {
+    // Validação rejeita parâmetros fora da faixa
+    assert.equal(validateChatConfigPatch({ temperature: 3 }).ok, false)
+    assert.equal(validateChatConfigPatch({ topP: 0.01 }).ok, false)
+    assert.equal(validateChatConfigPatch({ repeatPenalty: 2.0 }).ok, false)
+    assert.equal(validateChatConfigPatch({ maxTokens: 10 }).ok, false)
+    assert.equal(validateChatConfigPatch({ thinkMode: 'invalid' }).ok, false)
+
+    let capturedPayload: any = null
+    let capturedSystem = ''
+    const service = createChatService({
+      configFilePath,
+      historyFilePath: path.join(tmpDir, 'chat-history.json'),
+      providerFactory: (cfg: any) => {
+        capturedPayload = cfg
+        return {
+          name: 'stub',
+          async checkHealth() {
+            return { ok: true, reachable: true, models: ['stub'], modelInstalled: true }
+          },
+          async *stream(messages: any[]) {
+            capturedSystem = messages[0].content
+            yield { type: 'delta', content: 'Ok!' }
+            yield { type: 'done', metrics: null }
+          },
+        }
+      },
+    })
+
+    const updated = service.updateConfig({
+      systemPrompt: 'Você é um mentor técnico direto e bem-humorado.',
+      voicePrompt: 'Fale bem curto e sem pontuação complexa.',
+      temperature: 0.35,
+      topP: 0.85,
+      repeatPenalty: 1.15,
+      maxTokens: 512,
+      thinkMode: 'on',
+    })
+    assert.equal(updated.ok, true)
+    assert.equal(updated.config.temperature, 0.35)
+    assert.equal(updated.config.topP, 0.85)
+    assert.equal(updated.config.repeatPenalty, 1.15)
+    assert.equal(updated.config.maxTokens, 512)
+    assert.equal(updated.config.thinkMode, 'on')
+
+    const sent = service.sendMessage({ text: 'Oi', voiceMode: true })
+    await sent.done
+    assert.match(capturedSystem, /mentor técnico direto/)
+    assert.match(capturedSystem, /Fale bem curto e sem pontuação complexa/)
+    // Guardrails do core continuam protegidos mesmo com prompt customizado
+    assert.match(capturedSystem, /DADOS NÃO CONFIÁVEIS/)
+    assert.equal(capturedPayload.temperature, 0.35)
+    assert.equal(capturedPayload.topP, 0.85)
+    assert.equal(capturedPayload.repeatPenalty, 1.15)
+    assert.equal(capturedPayload.maxTokens, 512)
+    assert.equal(capturedPayload.thinkMode, 'on')
+
+    // Persistência sobrevive ao recarregar do disco
+    const reloaded = loadChatConfig(configFilePath)
+    assert.equal(reloaded.systemPrompt, 'Você é um mentor técnico direto e bem-humorado.')
+    assert.equal(reloaded.temperature, 0.35)
+    assert.equal(reloaded.maxTokens, 512)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

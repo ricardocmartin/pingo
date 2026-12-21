@@ -92,6 +92,24 @@ function createOllamaProvider(options = {}) {
     typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
       ? Math.round(options.timeoutMs)
       : DEFAULT_TIMEOUT_MS
+  const temperature =
+    typeof options.temperature === 'number' && Number.isFinite(options.temperature)
+      ? Number(Math.max(0, Math.min(2, options.temperature)).toFixed(2))
+      : profile.temperature
+  const topP =
+    typeof options.topP === 'number' && Number.isFinite(options.topP)
+      ? Number(Math.max(0.1, Math.min(1, options.topP)).toFixed(2))
+      : null
+  const repeatPenalty =
+    typeof options.repeatPenalty === 'number' && Number.isFinite(options.repeatPenalty)
+      ? Number(Math.max(1, Math.min(1.5, options.repeatPenalty)).toFixed(2))
+      : null
+  const maxTokens =
+    typeof options.maxTokens === 'number' && Number.isFinite(options.maxTokens) && options.maxTokens >= 32
+      ? Math.round(options.maxTokens)
+      : profile.maxTokens
+  const thinkEnabled =
+    options.thinkMode === 'on' ? true : options.thinkMode === 'off' ? false : profile.think
   const fetchImpl = options.fetchImpl || globalThis.fetch
 
   return {
@@ -210,10 +228,16 @@ function createOllamaProvider(options = {}) {
         const buildRequestBody = (includeThink, includeTools) => {
           const ollamaOptions = {
             num_ctx: contextTokens,
-            temperature: profile.temperature,
+            temperature,
           }
-          if (profile.maxTokens !== null) {
-            ollamaOptions.num_predict = profile.maxTokens
+          if (topP !== null) {
+            ollamaOptions.top_p = topP
+          }
+          if (repeatPenalty !== null) {
+            ollamaOptions.repeat_penalty = repeatPenalty
+          }
+          if (maxTokens !== null) {
+            ollamaOptions.num_predict = maxTokens
           }
           const payload = {
             model,
@@ -222,7 +246,7 @@ function createOllamaProvider(options = {}) {
             options: ollamaOptions,
           }
           if (includeThink) {
-            payload.think = profile.think
+            payload.think = thinkEnabled
           }
           if (includeTools && requestedTools) {
             payload.tools = requestedTools

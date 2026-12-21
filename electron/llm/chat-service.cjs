@@ -2,9 +2,11 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const {
+  DEFAULT_AGENT_PROMPT,
+  DEFAULT_VOICE_PROMPT,
   MAX_HISTORY_MESSAGES,
   MAX_MESSAGE_LENGTH,
-  PINGO_SYSTEM_PROMPT,
+  PINGO_CORE_GUARDRAILS,
   deleteFileIfExists,
   loadChatConfig,
   loadChatHistory,
@@ -140,6 +142,11 @@ function createChatService(options = {}) {
       responseMode: currentConfig.responseMode,
       contextTokens: currentConfig.contextTokens,
       timeoutMs: currentConfig.timeoutMs,
+      temperature: currentConfig.temperature,
+      topP: currentConfig.topP,
+      repeatPenalty: currentConfig.repeatPenalty,
+      maxTokens: currentConfig.maxTokens,
+      thinkMode: currentConfig.thinkMode,
     })
   }
 
@@ -412,16 +419,18 @@ function createChatService(options = {}) {
           }
         }
 
+        const customPersona =
+          typeof snapshotConfig.systemPrompt === 'string' && snapshotConfig.systemPrompt.trim()
+            ? snapshotConfig.systemPrompt.trim()
+            : DEFAULT_AGENT_PROMPT
+        const baseSystemPrompt = `${customPersona}\n\n${PINGO_CORE_GUARDRAILS}`
+        const customVoiceDirective =
+          typeof snapshotConfig.voicePrompt === 'string' && snapshotConfig.voicePrompt.trim()
+            ? snapshotConfig.voicePrompt.trim()
+            : DEFAULT_VOICE_PROMPT
         const systemPromptForTurn = voiceMode
-          ? [
-              PINGO_SYSTEM_PROMPT,
-              'MODO VOZ ATIVO — gere texto em formato de fala humana natural (sua resposta será lida em voz alta):',
-              '- Fale como numa conversa real em português do Brasil, de forma calorosa, fluida e espontânea (1 a 4 frases curtas).',
-              '- Use pausas naturais com reticências ("...") e pequenas marcas de fala quando fizer sentido (ex.: "hum...", "olha,", "bom,", "ah!"), sem exagerar.',
-              '- Exemplo de estilo desejado: "Olá... Bom dia! Vamos sim, hum... Sobre o que você quer conversar?"',
-              '- Nunca use formatação Markdown, asteriscos, listas numeradas, tabelas, emojis ou URLs longas.',
-            ].join('\n')
-          : PINGO_SYSTEM_PROMPT
+          ? `${baseSystemPrompt}\n\n${customVoiceDirective}`
+          : baseSystemPrompt
 
         const prompt = buildPromptMessages(snapshotHistory, {
           systemPrompt: systemPromptForTurn,

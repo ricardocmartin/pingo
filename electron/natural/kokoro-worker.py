@@ -44,6 +44,31 @@ def trim_silence(samples: np.ndarray, sr: int, threshold: float = 0.008) -> np.n
     return trimmed
 
 
+def resolve_voice(kokoro, voice_spec: str, cache: dict):
+    if not voice_spec.startswith("blend:"):
+        return voice_spec
+    if voice_spec in cache:
+        return cache[voice_spec]
+    parts = [p.strip() for p in voice_spec[6:].split(",") if p.strip()]
+    blended = None
+    total_weight = 0.0
+    for part in parts:
+        if ":" not in part:
+            continue
+        name, raw_w = part.rsplit(":", 1)
+        weight = float(raw_w)
+        if weight <= 0:
+            continue
+        style = kokoro.get_voice_style(name.strip())
+        blended = style * weight if blended is None else blended + style * weight
+        total_weight += weight
+    if blended is None or total_weight <= 0:
+        return "pf_dora"
+    result = blended / total_weight
+    cache[voice_spec] = result
+    return result
+
+
 def main():
     if len(sys.argv) < 3:
         emit({"type": "fatal", "error": "Uso: kokoro-worker.py <model.onnx> <voices.bin>"})
@@ -62,6 +87,7 @@ def main():
         sys.exit(1)
 
     emit({"type": "ready"})
+    voice_cache = {}
 
     for raw_line in sys.stdin:
         line = raw_line.strip()
@@ -81,7 +107,8 @@ def main():
                 emit({"type": "result", "id": req_id, "ok": False, "error": "Texto vazio"})
                 continue
 
-            samples, sr = kokoro.create(text, voice=voice, speed=speed, lang=lang)
+            resolved_voice = resolve_voice(kokoro, voice, voice_cache)
+            samples, sr = kokoro.create(text, voice=resolved_voice, speed=speed, lang=lang)
             trimmed = trim_silence(np.asarray(samples, dtype=np.float32), sr)
             buf = io.BytesIO()
             sf.write(buf, trimmed, sr, format="WAV")
