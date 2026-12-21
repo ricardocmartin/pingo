@@ -8,8 +8,9 @@
 | 04 MCP local | Concluída (v0.0.4) | Ferramentas somente leitura e lembrete básico |
 | 05 MCP externo | Concluída (v0.0.5) | Consultas online com proveniência |
 | 06 Host MCP | Concluída (v0.0.6) | Cadastro genérico e controle de permissões |
-| 07 Autonomia | Planejada | Scheduler persistente completo, monitoramentos |
-| 08 Voz e contexto | Planejada | Push-to-talk, fala e análise de screenshot sob demanda |
+| 07 Experiência | Concluída (v0.0.7) | Melhorias de experiência (UX/UI e fluidez) |
+| 08 Autonomia | Planejada | Scheduler persistente completo, monitoramentos |
+| 09 Voz e contexto | Planejada | Push-to-talk, fala e análise de screenshot sob demanda |
 
 ## Processo
 1. Escolher uma fase e ler specs/NN-*.md.
