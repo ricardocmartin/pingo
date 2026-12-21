@@ -1,0 +1,9 @@
+[project]
+name = "pingo-voice-runtime"
+version = "0.1.0"
+description = "Dependências Python locais para síntese de voz neural (Kokoro-82M) no Pingo (macOS e Windows)."
+requires-python = ">=3.10,<3.14"
+dependencies = [
+  "kokoro-onnx>=0.4.0",
+  "soundfile>=0.12.1",
+]

@@ -90,6 +90,8 @@ export interface PingoChatConfigUpdateResult {
 export interface PingoChatSendPayload {
   text?: string
   retry?: boolean
+  imageDataUrl?: string
+  voiceMode?: boolean
 }
 
 export interface PingoChatSendResult {
@@ -253,6 +255,57 @@ export interface PingoContextMutationResult {
   state?: PingoContextState
 }
 
+export interface PingoTtsVoice {
+  name: string
+  locale: string
+  label?: string
+}
+
+export interface PingoTtsState {
+  engine: 'kokoro' | 'native'
+  enabled: boolean
+  voice: string
+  kokoroVoice: string
+  kokoroSpeed: number
+  pauseMs: number
+  kokoroReady: boolean
+  kokoroDownloading: boolean
+  kokoroError: string | null
+  kokoroVoices: PingoTtsVoice[]
+  rate: number
+  volume: number
+  pitchMod: number
+  preset: 'natural' | 'calm' | 'lively' | 'custom'
+  speaking: boolean
+  supported: boolean
+  nativeSupported: boolean
+  voices: PingoTtsVoice[]
+}
+
+export interface PingoSttStatus {
+  available: boolean
+  binaryFound: boolean
+  binaryPath: string
+  modelPath: string
+  modelFound: boolean
+  downloading?: boolean
+}
+
+export interface PingoNaturalState {
+  tts: PingoTtsState
+  stt: PingoSttStatus
+}
+
+export interface PingoScreenshotResult {
+  ok: boolean
+  dataUrl?: string
+  width?: number
+  height?: number
+  capturedAt?: string
+  code?: string
+  error?: string
+}
+
 declare global {
   interface Window {
     pingo?: {
@@ -318,6 +371,36 @@ declare global {
         ): Promise<{ ok: boolean; imported?: string[]; warnings?: string[]; error?: string; state?: PingoMcpState }>
         exportServersJson(): Promise<{ ok: boolean; json: string }>
         onReminderFired(listener: (reminder: PingoReminder) => void): () => void
+      }
+      natural: {
+        getState(): Promise<PingoNaturalState>
+        updateTtsConfig(patch: {
+          engine?: 'kokoro' | 'native'
+          enabled?: boolean
+          voice?: string
+          kokoroVoice?: string
+          kokoroSpeed?: number
+          pauseMs?: number
+          rate?: number
+          volume?: number
+          pitchMod?: number
+          preset?: 'natural' | 'calm' | 'lively'
+        }): Promise<{ ok: boolean; state?: PingoNaturalState }>
+        refreshVoices(): Promise<{ ok: boolean; state?: PingoNaturalState }>
+        downloadKokoroModels(): Promise<{ ok: boolean; error?: string; state?: PingoNaturalState }>
+        speak(text: string): Promise<{ ok: boolean; skipped?: boolean }>
+        stopSpeaking(): Promise<{ ok: boolean }>
+        onSpeakingChange(listener: (speaking: boolean) => void): () => void
+        onAudioChunk(listener: (chunk: { wavBase64: string; volume: number; pauseMs?: number }) => void): () => void
+        beginMicSession(): Promise<{ ok: boolean; code?: string; error?: string }>
+        endMicSession(): Promise<{ ok: boolean }>
+        updateSttConfig(patch: { whisperBinaryPath?: string; whisperModelPath?: string }): Promise<{ ok: boolean; state?: PingoNaturalState }>
+        pickSttModel(): Promise<{ ok: boolean; cancelled?: boolean; state?: PingoNaturalState }>
+        downloadSttModel(preset: 'base' | 'small'): Promise<{ ok: boolean; error?: string; state?: PingoNaturalState }>
+        openMacOsPrivacy(section: 'screen' | 'microphone' | 'voices'): Promise<{ ok: boolean; error?: string }>
+        transcribeWav(audioBase64: string): Promise<{ ok: boolean; text?: string; code?: string; error?: string }>
+        cancelStt(): Promise<{ ok: boolean }>
+        captureScreenshot(): Promise<PingoScreenshotResult>
       }
     }
   }

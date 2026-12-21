@@ -73,4 +73,33 @@ contextBridge.exposeInMainWorld('pingo', {
       return () => ipcRenderer.removeListener('pingo:reminder-fired', wrapped)
     },
   },
+  natural: {
+    getState: () => ipcRenderer.invoke('pingo:natural-get-state'),
+    updateTtsConfig: (patch) => ipcRenderer.invoke('pingo:tts-update-config', patch),
+    refreshVoices: () => ipcRenderer.invoke('pingo:tts-refresh-voices'),
+    downloadKokoroModels: () => ipcRenderer.invoke('pingo:tts-download-kokoro'),
+    speak: (text) => ipcRenderer.invoke('pingo:tts-speak', text),
+    stopSpeaking: () => ipcRenderer.invoke('pingo:tts-stop'),
+    onSpeakingChange: (listener) => {
+      if (typeof listener !== 'function') return () => {}
+      const wrapped = (_event, speaking) => listener(speaking)
+      ipcRenderer.on('pingo:tts-speaking-changed', wrapped)
+      return () => ipcRenderer.removeListener('pingo:tts-speaking-changed', wrapped)
+    },
+    onAudioChunk: (listener) => {
+      if (typeof listener !== 'function') return () => {}
+      const wrapped = (_event, chunk) => listener(chunk)
+      ipcRenderer.on('pingo:tts-audio-chunk', wrapped)
+      return () => ipcRenderer.removeListener('pingo:tts-audio-chunk', wrapped)
+    },
+    beginMicSession: () => ipcRenderer.invoke('pingo:voice-begin-mic-session'),
+    endMicSession: () => ipcRenderer.invoke('pingo:voice-end-mic-session'),
+    updateSttConfig: (patch) => ipcRenderer.invoke('pingo:stt-update-config', patch),
+    pickSttModel: () => ipcRenderer.invoke('pingo:stt-pick-model'),
+    downloadSttModel: (preset) => ipcRenderer.invoke('pingo:stt-download-model', preset),
+    openMacOsPrivacy: (section) => ipcRenderer.invoke('pingo:open-macos-privacy', section),
+    transcribeWav: (audioBase64) => ipcRenderer.invoke('pingo:stt-transcribe', audioBase64),
+    cancelStt: () => ipcRenderer.invoke('pingo:stt-cancel'),
+    captureScreenshot: () => ipcRenderer.invoke('pingo:screenshot-capture'),
+  },
 })

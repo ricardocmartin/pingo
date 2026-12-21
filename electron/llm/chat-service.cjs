@@ -14,6 +14,7 @@ const {
 } = require('./config.cjs')
 const { buildPromptMessages } = require('./context.cjs')
 const { createDemoProvider, createOllamaProvider } = require('./providers.cjs')
+const { stripDataUrlPrefix } = require('../natural/screenshot.cjs')
 
 const MAX_TOOL_ITERATIONS = 3
 const MAX_CONVERSATIONS_PER_PROFILE = 30
@@ -333,6 +334,15 @@ function createChatService(options = {}) {
 
     const conversation = getActiveConversation()
     const isRetry = Boolean(payload && typeof payload === 'object' && payload.retry === true)
+    const voiceMode = Boolean(payload && typeof payload === 'object' && payload.voiceMode === true)
+    const rawImageDataUrl =
+      payload && typeof payload === 'object' && typeof payload.imageDataUrl === 'string'
+        ? payload.imageDataUrl
+        : null
+    const parsedImage = rawImageDataUrl ? stripDataUrlPrefix(rawImageDataUrl) : null
+    if (rawImageDataUrl && !parsedImage) {
+      return { ok: false, code: 'INVALID_INPUT', error: 'Imagem anexada inválida ou excede o limite.' }
+    }
     let userMessage
 
     if (isRetry) {
@@ -402,13 +412,33 @@ function createChatService(options = {}) {
           }
         }
 
+        const systemPromptForTurn = voiceMode
+          ? [
+              PINGO_SYSTEM_PROMPT,
+              'MODO VOZ ATIVO — gere texto em formato de fala humana natural (sua resposta será lida em voz alta):',
+              '- Fale como numa conversa real em português do Brasil, de forma calorosa, fluida e espontânea (1 a 4 frases curtas).',
+              '- Use pausas naturais com reticências ("...") e pequenas marcas de fala quando fizer sentido (ex.: "hum...", "olha,", "bom,", "ah!"), sem exagerar.',
+              '- Exemplo de estilo desejado: "Olá... Bom dia! Vamos sim, hum... Sobre o que você quer conversar?"',
+              '- Nunca use formatação Markdown, asteriscos, listas numeradas, tabelas, emojis ou URLs longas.',
+            ].join('\n')
+          : PINGO_SYSTEM_PROMPT
+
         const prompt = buildPromptMessages(snapshotHistory, {
-          systemPrompt: PINGO_SYSTEM_PROMPT,
+          systemPrompt: systemPromptForTurn,
           maxContextTokens: snapshotConfig.contextTokens,
           contextBlock,
         })
 
         const loopMessages = prompt.messages.map((m) => ({ ...m }))
+        // Anexa imagem efêmera somente à última mensagem do usuário na chamada local ao Ollama (nunca salva em disco)
+        if (parsedImage && snapshotConfig.mode === 'ollama') {
+          for (let i = loopMessages.length - 1; i >= 0; i--) {
+            if (loopMessages[i].role === 'user') {
+              loopMessages[i].images = [parsedImage.base64]
+              break
+            }
+          }
+        }
         const enabledTools =
           mcpManager && snapshotConfig.mode === 'ollama'
             ? mcpManager.getEnabledToolDefinitions(userMessage.text)

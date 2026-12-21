@@ -57,8 +57,8 @@ Prompt inicial:
 | [05](specs/05-mcp-external.md) | Clima, cotações, notícias e outras consultas externas |
 | [06](specs/06-mcp-ecosystem.md) | Host MCP configurável |
 | [07](specs/07-xp-improvements.md) | Melhorias de experiência (UX/UI e fluidez) |
-| [08](specs/08-autonomy.md) | Agendamentos, monitoramentos e notificações |
-| [09](specs/09-natural-interaction.md) | Voz e percepção contextual |
+| [08](specs/08-natural-interaction.md) | Voz e percepção contextual |
+| [09](specs/09-autonomy.md) | Agendamentos, monitoramentos e notificações |
 
 ## Estrutura
 

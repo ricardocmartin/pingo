@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help install dev dev-web start build test typecheck check clean
+.PHONY: help install setup-voice dev dev-web start build test typecheck check clean
 
 help: ## Mostra os comandos disponíveis
 	@echo "Pingo — comandos disponíveis:"
@@ -9,6 +9,9 @@ help: ## Mostra os comandos disponíveis
 
 install: ## Instala dependências reproduzíveis (npm ci)
 	npm ci
+
+setup-voice: ## Prepara o ambiente Python local do Kokoro-82M via uv
+	uv sync --native-tls --no-install-project
 
 dev: ## Inicia Vite em loopback + Electron (desenvolvimento)
 	npm run dev

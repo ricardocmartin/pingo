@@ -83,7 +83,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .message__markdown .md-quote { margin: 0; padding: 4px 10px; border-left: 3px solid var(--mint); color: var(--muted); background: #0b232a88; border-radius: 0 6px 6px 0; }
 .message__markdown .md-link { color: var(--mint); text-decoration: underline; }
 .thinking { margin: 2px 5px; color: var(--muted); font-size: 12px; }
-.composer { margin: 0 12px; display: flex; gap: 6px; padding: 5px; background: #0b232a; border: 1px solid #45636c; border-radius: 12px; }
+.composer { margin: 0 12px; display: flex; gap: 6px; padding: 5px; background: #0b232a; border: 1px solid #45636c; border-radius: 12px; align-items: center; }
+.composer-icon { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 8px; border: 1px solid #35525b; background: transparent; color: var(--muted); }
+.composer-icon:hover { color: var(--off-white); border-color: var(--mint); }
+.composer-icon--active { border-color: var(--yellow); color: var(--yellow); background: #ffd1661f; }
+.composer-icon--voice-on { border-color: var(--mint); color: var(--mint); background: #59d6be1f; }
+.composer-icon:disabled { opacity: 0.4; cursor: not-allowed; }
+.voice-bar { margin: 0 12px 6px; padding: 6px 10px; border-radius: 9px; background: #173840; border: 1px solid #45636c; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--off-white); }
+.voice-bar__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--yellow); flex: none; }
+.screenshot-preview { margin: 0 12px 6px; padding: 8px; border-radius: 10px; background: #173840; border: 1px solid #45636c; display: flex; gap: 10px; align-items: center; }
+.screenshot-preview__img { width: 92px; height: 58px; object-fit: cover; border-radius: 6px; border: 1px solid #35525b; flex: none; }
+.screenshot-preview__info { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; min-width: 0; }
 .composer input, .composer textarea { flex: 1; min-width: 0; padding: 8px; color: var(--off-white); font-size: 13px; background: transparent; border: 0; resize: none; }
 .composer input::placeholder, .composer textarea::placeholder { color: var(--muted); }
 .composer input:disabled, .composer textarea:disabled { opacity: 0.6; }

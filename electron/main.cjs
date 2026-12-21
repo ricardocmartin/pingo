@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, safeStorage, screen, Tray } = require('electron')
+const { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, safeStorage, screen, shell, systemPreferences, Tray } = require('electron')
 const path = require('node:path')
 const {
   CHAT_MODE_MIN_SIZE,
@@ -24,6 +24,9 @@ const { createChatService } = require('./llm/chat-service.cjs')
 const { createContextService } = require('./context/context-service.cjs')
 const { createMcpManager } = require('./mcp/mcp-manager.cjs')
 const { createReminderRunner } = require('./mcp/reminder-runner.cjs')
+const { createTtsService } = require('./natural/tts.cjs')
+const { createSttService } = require('./natural/stt.cjs')
+const { captureScreenPreview } = require('./natural/screenshot.cjs')
 
 const DEV_URL = 'http://127.0.0.1:5173'
 let mainWindow
@@ -33,6 +36,10 @@ let chatService
 let contextService
 let mcpManager
 let reminderRunner
+let ttsService
+let sttService
+let activeSttController = null
+let micSessionAuthorized = false
 let visualState = { ...DEFAULT_VISUAL_STATE }
 let activeShortcut = ''
 let saveTimer
@@ -243,6 +250,9 @@ function setSoundPrefsState(patch) {
 
 function setMutedState(nextMuted) {
   visualState.muted = nextMuted
+  if (nextMuted && ttsService) {
+    ttsService.stop()
+  }
   persistStateNow()
   broadcastState()
   return getPublicState()
@@ -458,7 +468,13 @@ function createWindow() {
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => event.preventDefault())
-  win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+  win.webContents.session.setPermissionRequestHandler((_contents, permission, callback) => {
+    if (permission === 'media' && micSessionAuthorized) {
+      callback(true)
+      return
+    }
+    callback(false)
+  })
 
   win.once('ready-to-show', () => {
     if (visualState.expanded || visualState.chatMode) win.show()
@@ -777,6 +793,151 @@ function registerIpcHandlers() {
     return { ok: true, json: mcpManager.exportCustomServersJson() }
   })
 
+  function buildNaturalState() {
+    return {
+      tts: ttsService.getState(),
+      stt: sttService.getStatus(),
+    }
+  }
+
+  ipcMain.handle('pingo:natural-get-state', (event) => {
+    assertAuthorizedSender(event)
+    return buildNaturalState()
+  })
+
+  ipcMain.handle('pingo:tts-update-config', (event, patch) => {
+    assertAuthorizedSender(event)
+    const res = ttsService.updateConfig(patch)
+    return { ...res, state: buildNaturalState() }
+  })
+
+  ipcMain.handle('pingo:tts-refresh-voices', (event) => {
+    assertAuthorizedSender(event)
+    const res = ttsService.refreshVoices()
+    return { ...res, state: buildNaturalState() }
+  })
+
+  ipcMain.handle('pingo:tts-download-kokoro', async (event) => {
+    assertAuthorizedSender(event)
+    const res = await ttsService.downloadKokoroModels()
+    return { ...res, state: buildNaturalState() }
+  })
+
+  ipcMain.handle('pingo:tts-speak', (event, text) => {
+    assertAuthorizedSender(event)
+    return ttsService.speak(text)
+  })
+
+  ipcMain.handle('pingo:tts-stop', (event) => {
+    assertAuthorizedSender(event)
+    return ttsService.stop()
+  })
+
+  ipcMain.handle('pingo:voice-begin-mic-session', async (event) => {
+    assertAuthorizedSender(event)
+    if (process.platform === 'darwin' && typeof systemPreferences?.askForMediaAccess === 'function') {
+      const granted = await systemPreferences.askForMediaAccess('microphone')
+      if (!granted) {
+        micSessionAuthorized = false
+        return {
+          ok: false,
+          code: 'MIC_DENIED',
+          error:
+            'Permissão de microfone negada no macOS. Ative em Ajustes do Sistema → Privacidade e Segurança → Microfone. O chat por texto continua funcionando.',
+        }
+      }
+    }
+    micSessionAuthorized = true
+    return { ok: true }
+  })
+
+  ipcMain.handle('pingo:voice-end-mic-session', (event) => {
+    assertAuthorizedSender(event)
+    micSessionAuthorized = false
+    return { ok: true }
+  })
+
+  ipcMain.handle('pingo:stt-update-config', (event, patch) => {
+    assertAuthorizedSender(event)
+    const res = sttService.updateConfig(patch)
+    return { ...res, state: buildNaturalState() }
+  })
+
+  ipcMain.handle('pingo:stt-pick-model', async (event) => {
+    assertAuthorizedSender(event)
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Selecionar modelo Whisper.cpp (.bin)',
+      properties: ['openFile'],
+      filters: [{ name: 'Modelo GGML', extensions: ['bin'] }],
+    })
+    if (result.canceled || !result.filePaths.length) {
+      return { ok: false, cancelled: true, state: buildNaturalState() }
+    }
+    const res = sttService.updateConfig({ whisperModelPath: result.filePaths[0] })
+    return { ...res, state: buildNaturalState() }
+  })
+
+  ipcMain.handle('pingo:stt-download-model', async (event, preset) => {
+    assertAuthorizedSender(event)
+    if (preset !== 'base' && preset !== 'small') {
+      return { ok: false, error: 'Modelo inválido.', state: buildNaturalState() }
+    }
+    const res = await sttService.downloadModel(preset)
+    return { ...res, state: buildNaturalState() }
+  })
+
+  ipcMain.handle('pingo:open-macos-privacy', async (event, section) => {
+    assertAuthorizedSender(event)
+    if (process.platform !== 'darwin') {
+      return { ok: false, error: 'Disponível apenas no macOS.' }
+    }
+    const ALLOWED_PREF_URLS = {
+      screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+      microphone: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+      voices: 'x-apple.systempreferences:com.apple.Accessibility-Settings.extension?SpokenContent',
+    }
+    const targetUrl = ALLOWED_PREF_URLS[section]
+    if (!targetUrl) {
+      return { ok: false, error: 'Seção de ajustes inválida.' }
+    }
+    try {
+      await shell.openExternal(targetUrl)
+      return { ok: true }
+    } catch {
+      return { ok: false, error: 'Não foi possível abrir os Ajustes do Sistema.' }
+    }
+  })
+
+  ipcMain.handle('pingo:stt-transcribe', async (event, audioBase64) => {
+    assertAuthorizedSender(event)
+    micSessionAuthorized = false
+    if (activeSttController) {
+      activeSttController.abort()
+    }
+    const controller = new AbortController()
+    activeSttController = controller
+    try {
+      return await sttService.transcribeWavBase64(audioBase64, controller.signal)
+    } finally {
+      if (activeSttController === controller) activeSttController = null
+    }
+  })
+
+  ipcMain.handle('pingo:stt-cancel', (event) => {
+    assertAuthorizedSender(event)
+    micSessionAuthorized = false
+    if (activeSttController) {
+      activeSttController.abort()
+      activeSttController = null
+    }
+    return { ok: true }
+  })
+
+  ipcMain.handle('pingo:screenshot-capture', async (event) => {
+    assertAuthorizedSender(event)
+    return captureScreenPreview({ desktopCapturer, systemPreferences })
+  })
+
   ipcMain.handle('pingo:context-get-state', (event) => {
     assertAuthorizedSender(event)
     return contextService.getState()
@@ -898,6 +1059,28 @@ app.whenReady().then(() => {
     },
   })
   reminderRunner.start()
+  const naturalConfigPath = path.join(userDataDir, 'natural-config.json')
+  const naturalModelsDir = path.join(userDataDir, 'models')
+  ttsService = createTtsService({
+    configFilePath: naturalConfigPath,
+    modelsDir: naturalModelsDir,
+    projectRoot: path.resolve(__dirname, '..'),
+    isMuted: () => visualState.muted,
+    onSpeakingChange: (speaking) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('pingo:tts-speaking-changed', speaking)
+      }
+    },
+    onAudioChunk: (chunk) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('pingo:tts-audio-chunk', chunk)
+      }
+    },
+  })
+  sttService = createSttService({
+    configFilePath: naturalConfigPath,
+    modelsDir: naturalModelsDir,
+  })
   chatService = createChatService({
     configFilePath: path.join(userDataDir, 'chat-config.json'),
     historyFilePath: path.join(userDataDir, 'chat-history.json'),
@@ -928,6 +1111,9 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+  micSessionAuthorized = false
+  if (activeSttController) activeSttController.abort()
+  if (ttsService) ttsService.shutdown()
   if (chatService) chatService.cancel()
   if (reminderRunner) reminderRunner.stop()
   if (mcpManager) void mcpManager.closeAll()

@@ -4,6 +4,9 @@ import Mascot from './components/Mascot.vue'
 import { mockReply } from './core/mock-reply'
 import { renderMarkdown } from './core/markdown'
 import { playFeedbackSound, type FeedbackSoundKind } from './core/sound-effects'
+import { cleanTextForSpeech, extractSpeakableSentences } from './core/speech-text'
+import { startPushToTalkRecording, type PushToTalkSession } from './core/audio-recorder'
+import { createWavQueuePlayer } from './core/audio-player'
 import type {
   PingoChatConfig,
   PingoChatEvent,
@@ -16,6 +19,7 @@ import type {
   PingoConversationSummary,
   PingoDesktopState,
   PingoMcpState,
+  PingoNaturalState,
   PingoProfileId,
   PingoReminder,
 } from './env'
@@ -133,6 +137,42 @@ const showImportExport = ref(false)
 const importExportJson = ref('')
 const discoveringServerId = ref<string | null>(null)
 
+const naturalState = ref<PingoNaturalState>({
+  tts: {
+    engine: 'kokoro',
+    enabled: false,
+    voice: '',
+    kokoroVoice: 'pf_dora',
+    kokoroSpeed: 1.05,
+    pauseMs: 60,
+    kokoroReady: false,
+    kokoroDownloading: false,
+    kokoroError: null,
+    kokoroVoices: [
+      { name: 'pf_dora', locale: 'pt-br', label: 'Dora (Feminina · PT-BR)' },
+      { name: 'pm_alex', locale: 'pt-br', label: 'Alex (Masculina · PT-BR)' },
+      { name: 'pm_santa', locale: 'pt-br', label: 'Santa (Masculina · PT-BR)' },
+    ],
+    rate: 185,
+    volume: 0.85,
+    pitchMod: 18,
+    preset: 'natural',
+    speaking: false,
+    supported: false,
+    nativeSupported: false,
+    voices: [],
+  },
+  stt: { available: false, binaryFound: false, binaryPath: '', modelPath: '', modelFound: false, downloading: false },
+})
+const ttsSpeaking = ref(false)
+const recordingMic = ref(false)
+const transcribingMic = ref(false)
+const downloadingSttModel = ref(false)
+const downloadingKokoro = ref(false)
+const sttFeedback = ref('')
+const pendingScreenshot = ref<{ dataUrl: string; width: number; height: number } | null>(null)
+const capturingScreen = ref(false)
+
 const history = ref<HTMLElement>()
 const composer = ref<HTMLInputElement | HTMLTextAreaElement>()
 const mascotButton = ref<HTMLButtonElement>()
@@ -143,6 +183,16 @@ let moodTimer: ReturnType<typeof setTimeout> | undefined
 let unsubscribeState: (() => void) | undefined
 let unsubscribeChat: (() => void) | undefined
 let unsubscribeReminder: (() => void) | undefined
+let unsubscribeSpeaking: (() => void) | undefined
+let unsubscribeAudioChunk: (() => void) | undefined
+let activePttSession: PushToTalkSession | null = null
+let ttsStreamBuffer = ''
+
+const wavPlayer = createWavQueuePlayer({
+  onSpeakingChange: (playing) => {
+    ttsSpeaking.value = playing
+  },
+})
 
 let activePointerId: number | null = null
 let startScreenX = 0
@@ -710,6 +760,237 @@ async function updateSoundPrefs(patch: { soundsEnabled?: boolean; soundVolume?: 
   }
 }
 
+async function refreshNaturalState() {
+  if (!window.pingo?.natural) return
+  try {
+    const next = await window.pingo.natural.getState()
+    naturalState.value = next
+    ttsSpeaking.value = next.tts.speaking
+  } catch {
+    // ignora
+  }
+}
+
+async function updateTtsConfig(patch: {
+  engine?: 'kokoro' | 'native'
+  enabled?: boolean
+  voice?: string
+  kokoroVoice?: string
+  kokoroSpeed?: number
+  pauseMs?: number
+  rate?: number
+  volume?: number
+  pitchMod?: number
+  preset?: 'natural' | 'calm' | 'lively'
+}) {
+  if (!window.pingo?.natural) return
+  if (typeof patch.volume === 'number') wavPlayer.setVolume(patch.volume)
+  if (typeof patch.pauseMs === 'number') wavPlayer.setPauseMs(patch.pauseMs)
+  if (patch.enabled === false) wavPlayer.stop()
+  const res = await window.pingo.natural.updateTtsConfig(patch)
+  if (res.state) {
+    naturalState.value = res.state
+    wavPlayer.setVolume(res.state.tts.volume)
+    wavPlayer.setPauseMs(res.state.tts.pauseMs)
+    if (!res.state.tts.enabled) ttsSpeaking.value = false
+  }
+}
+
+function previewTtsSlider(field: 'kokoroSpeed' | 'pauseMs' | 'rate' | 'pitchMod' | 'volume', value: number) {
+  naturalState.value.tts[field] = value
+  if (field === 'volume') wavPlayer.setVolume(value)
+  if (field === 'pauseMs') wavPlayer.setPauseMs(value)
+}
+
+async function downloadKokoroModels() {
+  if (!window.pingo?.natural || downloadingKokoro.value) return
+  downloadingKokoro.value = true
+  settingsError.value = ''
+  sttFeedback.value = 'Baixando Kokoro-82M (~337 MB via GitHub Releases)… aguarde.'
+  try {
+    const res = await window.pingo.natural.downloadKokoroModels()
+    if (res.state) naturalState.value = res.state
+    if (!res.ok) {
+      settingsError.value = res.error || 'Falha ao baixar modelos Kokoro-82M.'
+      sttFeedback.value = ''
+    } else {
+      sttFeedback.value = 'Kokoro-82M baixado e pronto para uso!'
+    }
+  } finally {
+    downloadingKokoro.value = false
+  }
+}
+
+async function refreshTtsVoices() {
+  if (!window.pingo?.natural) return
+  const res = await window.pingo.natural.refreshVoices()
+  if (res.state) {
+    naturalState.value = res.state
+    sttFeedback.value = `Vozes recarregadas (${res.state.tts.voices.length} do SO).`
+  }
+}
+
+async function toggleChatVoiceReply() {
+  if (!window.pingo?.natural) return
+  const next = !naturalState.value.tts.enabled
+  await updateTtsConfig({ enabled: next })
+  if (!next) await stopTtsNow()
+  announce(next ? 'Respostas em voz ativadas.' : 'Respostas em voz desativadas.')
+}
+
+async function openMacOsPrivacy(section: 'screen' | 'microphone' | 'voices') {
+  if (!window.pingo?.natural) return
+  await window.pingo.natural.openMacOsPrivacy(section)
+}
+
+async function downloadSttModelPreset(preset: 'base' | 'small') {
+  if (!window.pingo?.natural || downloadingSttModel.value) return
+  downloadingSttModel.value = true
+  sttFeedback.value = `Baixando modelo ggml-${preset}.bin… isso pode levar alguns instantes.`
+  settingsError.value = ''
+  try {
+    const res = await window.pingo.natural.downloadSttModel(preset)
+    if (res.state) naturalState.value = res.state
+    if (!res.ok) {
+      settingsError.value = res.error || 'Falha ao baixar o modelo Whisper.'
+      sttFeedback.value = ''
+    } else {
+      sttFeedback.value = `Modelo ggml-${preset}.bin pronto para uso!`
+      error.value = ''
+      errorCode.value = ''
+    }
+  } finally {
+    downloadingSttModel.value = false
+  }
+}
+
+async function stopTtsNow() {
+  ttsStreamBuffer = ''
+  wavPlayer.stop()
+  if (!window.pingo?.natural) return
+  await window.pingo.natural.stopSpeaking()
+  ttsSpeaking.value = false
+}
+
+async function testTtsVoice() {
+  if (!window.pingo?.natural) return
+  await stopTtsNow()
+  if (!naturalState.value.tts.enabled) {
+    await updateTtsConfig({ enabled: true })
+  }
+  await window.pingo.natural.speak('Olá, bom dia! Que bom falar com você. Sobre o que vamos conversar hoje?')
+}
+
+async function pickSttModelFile() {
+  if (!window.pingo?.natural) return
+  const res = await window.pingo.natural.pickSttModel()
+  if (res.state) naturalState.value = res.state
+}
+
+async function handleRecordedWav(wavBase64: string) {
+  recordingMic.value = false
+  activePttSession = null
+  if (!window.pingo?.natural) return
+  transcribingMic.value = true
+  error.value = ''
+  try {
+    const res = await window.pingo.natural.transcribeWav(wavBase64)
+    if (!res.ok) {
+      if (res.code !== 'ABORTED') {
+        error.value = res.error || 'Não consegui transcrever o áudio.'
+        errorCode.value = res.code || ''
+        triggerSound('error')
+      }
+      return
+    }
+    if (res.text) {
+      draft.value = draft.value.trim() ? `${draft.value.trim()} ${res.text}` : res.text
+      await nextTick()
+      composer.value?.focus()
+      announce('Áudio transcrito. Revise o texto e pressione Enter para enviar.')
+    }
+  } finally {
+    transcribingMic.value = false
+  }
+}
+
+async function togglePushToTalk() {
+  if (!window.pingo?.natural) return
+  error.value = ''
+
+  if (recordingMic.value && activePttSession) {
+    const session = activePttSession
+    activePttSession = null
+    const wavBase64 = await session.stop()
+    await handleRecordedWav(wavBase64)
+    return
+  }
+
+  await stopTtsNow()
+  const auth = await window.pingo.natural.beginMicSession()
+  if (!auth.ok) {
+    error.value = auth.error || 'Permissão de microfone negada.'
+    errorCode.value = auth.code || 'MIC_DENIED'
+    triggerSound('error')
+    return
+  }
+
+  try {
+    recordingMic.value = true
+    activePttSession = await startPushToTalkRecording({
+      maxDurationMs: 30_000,
+      onTimeout: (wavBase64) => {
+        void handleRecordedWav(wavBase64)
+      },
+    })
+    announce('Microfone ativo. Fale agora e clique novamente para transcrever.')
+  } catch {
+    recordingMic.value = false
+    activePttSession = null
+    await window.pingo.natural.endMicSession()
+    error.value = 'Não foi possível acessar o microfone. O chat por texto continua funcionando.'
+    triggerSound('error')
+  }
+}
+
+async function cancelPushToTalk() {
+  if (activePttSession) {
+    activePttSession.cancel()
+    activePttSession = null
+  }
+  recordingMic.value = false
+  transcribingMic.value = false
+  if (window.pingo?.natural) {
+    await window.pingo.natural.cancelStt()
+  }
+  announce('Gravação cancelada.')
+}
+
+async function captureScreenForChat() {
+  if (!window.pingo?.natural || capturingScreen.value) return
+  capturingScreen.value = true
+  error.value = ''
+  try {
+    const res = await window.pingo.natural.captureScreenshot()
+    if (!res.ok || !res.dataUrl) {
+      error.value = res.error || 'Não consegui capturar a tela.'
+      errorCode.value = res.code || 'PERMISSION_DENIED'
+      triggerSound('error')
+      return
+    }
+    pendingScreenshot.value = {
+      dataUrl: res.dataUrl,
+      width: res.width || 1280,
+      height: res.height || 800,
+    }
+    await nextTick()
+    composer.value?.focus()
+    announce('Captura de tela pronta para prévia. Revise antes de enviar.')
+  } finally {
+    capturingScreen.value = false
+  }
+}
+
 async function createNewConversation() {
   error.value = ''
   canRetry.value = false
@@ -865,6 +1146,7 @@ async function applyDesktopState(nextState: PingoDesktopState) {
   expanded.value = nextState.expanded
   chatMode.value = Boolean(nextState.chatMode)
   muted.value = nextState.muted
+  wavPlayer.setMuted(nextState.muted)
   if (typeof nextState.soundsEnabled === 'boolean') soundsEnabled.value = nextState.soundsEnabled
   if (typeof nextState.soundVolume === 'number') soundVolume.value = nextState.soundVolume
   if (wasExpanded !== nextState.expanded) {
@@ -998,12 +1280,24 @@ function onMascotClick() {
 }
 
 function onKeyDown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && expanded.value) {
-    event.preventDefault()
-    if (showSettings.value) {
-      toggleSettings()
-    } else {
-      void setExpanded(false)
+  if (event.key === 'Escape') {
+    if (recordingMic.value || transcribingMic.value) {
+      event.preventDefault()
+      void cancelPushToTalk()
+      return
+    }
+    if (ttsSpeaking.value) {
+      event.preventDefault()
+      void stopTtsNow()
+      return
+    }
+    if (expanded.value) {
+      event.preventDefault()
+      if (showSettings.value) {
+        void toggleSettings()
+      } else {
+        void setExpanded(false)
+      }
     }
   }
 }
@@ -1047,6 +1341,15 @@ function handleChatEvent(event: PingoChatEvent) {
     } else {
       messages.value.push({ id: event.messageId, role: 'assistant', text: event.content })
     }
+    if (window.pingo?.natural && naturalState.value.tts.enabled && !muted.value) {
+      ttsStreamBuffer += event.content
+      const minChunkChars = naturalState.value.tts.engine === 'kokoro' ? 42 : 0
+      const extracted = extractSpeakableSentences(ttsStreamBuffer, minChunkChars)
+      ttsStreamBuffer = extracted.remainder
+      for (const sentence of extracted.sentences) {
+        void window.pingo.natural.speak(sentence)
+      }
+    }
     scrollToEnd()
     return
   }
@@ -1062,6 +1365,13 @@ function handleChatEvent(event: PingoChatEvent) {
     if (target) {
       if (event.sources && event.sources.length > 0) target.sources = event.sources
       if (event.toolsUsed && event.toolsUsed.length > 0) target.toolsUsed = event.toolsUsed
+    }
+    if (window.pingo?.natural && naturalState.value.tts.enabled && !muted.value && ttsStreamBuffer.trim()) {
+      const leftover = cleanTextForSpeech(ttsStreamBuffer)
+      ttsStreamBuffer = ''
+      if (leftover) void window.pingo.natural.speak(leftover)
+    } else {
+      ttsStreamBuffer = ''
     }
     void refreshMcpState()
     mood.value = 'happy'
@@ -1080,6 +1390,7 @@ function handleChatEvent(event: PingoChatEvent) {
     streamingMessageId.value = null
     pendingToolConfirm.value = null
     activeToolNotice.value = ''
+    ttsStreamBuffer = ''
     const existing = messages.value.find((m) => m.id === event.messageId)
     if (existing && !existing.text.trim()) {
       messages.value = messages.value.filter((m) => m.id !== event.messageId)
@@ -1104,6 +1415,7 @@ function handleChatEvent(event: PingoChatEvent) {
 }
 
 async function cancelGeneration() {
+  await stopTtsNow()
   if (!busy.value) return
   if (window.pingo?.chat && activeRequestId.value) {
     try {
@@ -1128,22 +1440,29 @@ async function cancelGeneration() {
 async function send(retry = false) {
   if (busy.value) return
   const text = draft.value.trim()
-  if (!retry && !text) return
+  const attachedImage = pendingScreenshot.value?.dataUrl
+  if (!retry && !text && !attachedImage) return
+  const finalText = text || 'Descreva o que aparece nesta captura de tela.'
 
   error.value = ''
   errorCode.value = ''
   canRetry.value = false
   clearMoodTimer()
+  await stopTtsNow()
 
   if (window.pingo?.chat) {
     busy.value = true
     mood.value = 'thinking'
     if (!retry) {
       draft.value = ''
+      pendingScreenshot.value = null
       triggerSound('send')
     }
     try {
-      const result = await window.pingo.chat.send(retry ? { retry: true } : { text })
+      const voiceMode = Boolean(naturalState.value.tts.enabled && !muted.value)
+      const result = await window.pingo.chat.send(
+        retry ? { retry: true, voiceMode } : { text: finalText, imageDataUrl: attachedImage, voiceMode },
+      )
       if (!result.ok || !result.requestId || !result.assistantMessageId) {
         busy.value = false
         mood.value = 'error'
@@ -1259,6 +1578,20 @@ onMounted(async () => {
       })
       await refreshMcpState()
     }
+    if (window.pingo.natural) {
+      unsubscribeSpeaking = window.pingo.natural.onSpeakingChange((speaking) => {
+        ttsSpeaking.value = speaking
+      })
+      unsubscribeAudioChunk = window.pingo.natural.onAudioChunk((chunk) => {
+        wavPlayer.setVolume(chunk.volume)
+        if (typeof chunk.pauseMs === 'number') wavPlayer.setPauseMs(chunk.pauseMs)
+        wavPlayer.enqueue(chunk.wavBase64)
+      })
+      await refreshNaturalState()
+      wavPlayer.setVolume(naturalState.value.tts.volume)
+      wavPlayer.setPauseMs(naturalState.value.tts.pauseMs)
+      wavPlayer.setMuted(muted.value)
+    }
   }
   if (expanded.value) {
     await nextTick()
@@ -1272,6 +1605,10 @@ onBeforeUnmount(() => {
   if (unsubscribeState) unsubscribeState()
   if (unsubscribeChat) unsubscribeChat()
   if (unsubscribeReminder) unsubscribeReminder()
+  if (unsubscribeSpeaking) unsubscribeSpeaking()
+  if (unsubscribeAudioChunk) unsubscribeAudioChunk()
+  wavPlayer.stop()
+  if (activePttSession) activePttSession.cancel()
   if (replyTimer) clearTimeout(replyTimer)
   clearMoodTimer()
   if (dragFrameId !== undefined) cancelAnimationFrame(dragFrameId)
@@ -1523,6 +1860,247 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div class="settings__field">
+            <span class="settings__label">Voz do Pingo (TTS local por frase)</span>
+            <label class="settings__checkbox">
+              <input
+                type="checkbox"
+                :checked="naturalState.tts.enabled"
+                :disabled="!hasNativeBridge"
+                @change="updateTtsConfig({ enabled: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>Ler respostas em voz alta (adapta o prompt para fala natural)</span>
+            </label>
+            <div class="segmented" role="group" aria-label="Motor de voz">
+              <button
+                type="button"
+                class="segmented__btn"
+                :class="{ 'segmented__btn--active': naturalState.tts.engine === 'kokoro' }"
+                :disabled="!hasNativeBridge"
+                @click="updateTtsConfig({ engine: 'kokoro' })"
+              >
+                Kokoro-82M (Neural)
+              </button>
+              <button
+                type="button"
+                class="segmented__btn"
+                :class="{ 'segmented__btn--active': naturalState.tts.engine === 'native' }"
+                :disabled="!hasNativeBridge || !naturalState.tts.nativeSupported"
+                @click="updateTtsConfig({ engine: 'native' })"
+              >
+                Nativo do SO
+              </button>
+            </div>
+            <div class="segmented segmented--three" role="group" aria-label="Estilo da voz">
+              <button
+                type="button"
+                class="segmented__btn"
+                :class="{ 'segmented__btn--active': naturalState.tts.preset === 'natural' }"
+                :disabled="!hasNativeBridge"
+                @click="updateTtsConfig({ preset: 'natural' })"
+              >
+                Natural
+              </button>
+              <button
+                type="button"
+                class="segmented__btn"
+                :class="{ 'segmented__btn--active': naturalState.tts.preset === 'calm' }"
+                :disabled="!hasNativeBridge"
+                @click="updateTtsConfig({ preset: 'calm' })"
+              >
+                Calmo
+              </button>
+              <button
+                type="button"
+                class="segmented__btn"
+                :class="{ 'segmented__btn--active': naturalState.tts.preset === 'lively' }"
+                :disabled="!hasNativeBridge"
+                @click="updateTtsConfig({ preset: 'lively' })"
+              >
+                Animado
+              </button>
+            </div>
+
+            <template v-if="naturalState.tts.engine === 'kokoro'">
+              <div class="inline-row">
+                <select
+                  class="settings__input"
+                  :value="naturalState.tts.kokoroVoice"
+                  :disabled="!hasNativeBridge"
+                  @change="updateTtsConfig({ kokoroVoice: ($event.target as HTMLSelectElement).value })"
+                >
+                  <option v-for="v in naturalState.tts.kokoroVoices" :key="v.name" :value="v.name">
+                    {{ v.label || v.name }}
+                  </option>
+                </select>
+                <button
+                  type="button"
+                  class="secondary-btn"
+                  :disabled="!hasNativeBridge || !naturalState.tts.kokoroReady"
+                  @click="testTtsVoice"
+                >
+                  Testar voz
+                </button>
+              </div>
+              <div class="settings__actions">
+                <button
+                  v-if="!naturalState.tts.kokoroReady"
+                  type="button"
+                  class="inline-btn inline-btn--primary"
+                  :disabled="!hasNativeBridge || downloadingKokoro"
+                  @click="downloadKokoroModels"
+                >
+                  {{ downloadingKokoro ? 'Baixando Kokoro-82M…' : 'Baixar Kokoro-82M (~337 MB · GitHub)' }}
+                </button>
+                <span v-else class="settings__hint">Kokoro-82M pronto (cross-platform macOS/Windows via Web Audio).</span>
+              </div>
+              <div class="inline-row">
+                <span class="settings__hint" style="min-width: 112px">Velocidade: {{ naturalState.tts.kokoroSpeed.toFixed(2) }}x</span>
+                <input
+                  type="range"
+                  min="0.7"
+                  max="1.4"
+                  step="0.05"
+                  :value="naturalState.tts.kokoroSpeed"
+                  aria-label="Velocidade da fala Kokoro"
+                  class="volume-slider"
+                  @input="previewTtsSlider('kokoroSpeed', Number(($event.target as HTMLInputElement).value))"
+                  @change="updateTtsConfig({ kokoroSpeed: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </div>
+              <div class="inline-row">
+                <span class="settings__hint" style="min-width: 112px">Pausa frases: {{ naturalState.tts.pauseMs }}ms</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="300"
+                  step="10"
+                  :value="naturalState.tts.pauseMs"
+                  aria-label="Pausa entre frases"
+                  class="volume-slider"
+                  @input="previewTtsSlider('pauseMs', Number(($event.target as HTMLInputElement).value))"
+                  @change="updateTtsConfig({ pauseMs: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </div>
+              <p v-if="naturalState.tts.kokoroError" class="settings__feedback settings__feedback--error">
+                {{ naturalState.tts.kokoroError }}
+              </p>
+            </template>
+
+            <template v-else>
+              <div class="inline-row">
+                <select
+                  class="settings__input"
+                  :value="naturalState.tts.voice"
+                  :disabled="!hasNativeBridge"
+                  @change="updateTtsConfig({ voice: ($event.target as HTMLSelectElement).value })"
+                >
+                  <option v-for="v in naturalState.tts.voices" :key="v.name" :value="v.name">
+                    {{ v.name }} ({{ v.locale }})
+                  </option>
+                </select>
+                <button type="button" class="secondary-btn" :disabled="!hasNativeBridge" @click="testTtsVoice">
+                  Testar voz
+                </button>
+              </div>
+              <div class="settings__actions">
+                <button type="button" class="inline-btn" :disabled="!hasNativeBridge" @click="openMacOsPrivacy('voices')">
+                  Baixar vozes Enhanced (macOS)
+                </button>
+                <button type="button" class="inline-btn" :disabled="!hasNativeBridge" @click="refreshTtsVoices">
+                  Recarregar vozes
+                </button>
+              </div>
+              <div class="inline-row">
+                <span class="settings__hint" style="min-width: 112px">Ritmo: {{ naturalState.tts.rate }} ppm</span>
+                <input
+                  type="range"
+                  min="120"
+                  max="280"
+                  step="5"
+                  :value="naturalState.tts.rate"
+                  aria-label="Velocidade da fala"
+                  class="volume-slider"
+                  @input="previewTtsSlider('rate', Number(($event.target as HTMLInputElement).value))"
+                  @change="updateTtsConfig({ rate: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </div>
+              <div class="inline-row">
+                <span class="settings__hint" style="min-width: 112px">Entonação: {{ naturalState.tts.pitchMod }}</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="40"
+                  step="2"
+                  :value="naturalState.tts.pitchMod"
+                  aria-label="Expressividade da entonação"
+                  class="volume-slider"
+                  @input="previewTtsSlider('pitchMod', Number(($event.target as HTMLInputElement).value))"
+                  @change="updateTtsConfig({ pitchMod: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </div>
+            </template>
+
+            <div class="inline-row">
+              <span class="settings__hint" style="min-width: 112px">Volume: {{ Math.round(naturalState.tts.volume * 100) }}%</span>
+              <input
+                type="range"
+                min="0.1"
+                max="1"
+                step="0.05"
+                :value="naturalState.tts.volume"
+                aria-label="Volume da fala"
+                class="volume-slider"
+                @input="previewTtsSlider('volume', Number(($event.target as HTMLInputElement).value))"
+                @change="updateTtsConfig({ volume: Number(($event.target as HTMLInputElement).value) })"
+              />
+            </div>
+          </div>
+
+          <div class="settings__field">
+            <span class="settings__label">Ditado local (Whisper.cpp) e Permissões macOS</span>
+            <span class="settings__hint">
+              {{
+                naturalState.stt.available
+                  ? `Pronto (${naturalState.stt.binaryPath})`
+                  : naturalState.stt.binaryFound
+                    ? 'whisper-cli detectado! Baixe um modelo abaixo com 1 clique ou selecione um .bin.'
+                    : 'Instale com "brew install whisper-cpp" e baixe o modelo abaixo.'
+              }}
+            </span>
+            <div class="settings__actions">
+              <button
+                type="button"
+                class="inline-btn inline-btn--primary"
+                :disabled="!hasNativeBridge || downloadingSttModel"
+                @click="downloadSttModelPreset('base')"
+              >
+                {{ downloadingSttModel ? 'Baixando…' : 'Baixar ggml-base (~142 MB)' }}
+              </button>
+              <button
+                type="button"
+                class="inline-btn"
+                :disabled="!hasNativeBridge || downloadingSttModel"
+                @click="downloadSttModelPreset('small')"
+              >
+                Baixar ggml-small (~466 MB)
+              </button>
+              <button type="button" class="inline-btn" :disabled="!hasNativeBridge" @click="pickSttModelFile">
+                Escolher .bin…
+              </button>
+            </div>
+            <span class="settings__path">{{ naturalState.stt.modelPath || 'Nenhum modelo .bin selecionado' }}</span>
+            <div class="settings__actions">
+              <button type="button" class="inline-btn" :disabled="!hasNativeBridge" @click="openMacOsPrivacy('screen')">
+                Ajustes de Gravação de Tela
+              </button>
+              <button type="button" class="inline-btn" :disabled="!hasNativeBridge" @click="openMacOsPrivacy('microphone')">
+                Ajustes de Microfone
+              </button>
+            </div>
+            <p v-if="sttFeedback" class="settings__feedback settings__feedback--ok" role="status">{{ sttFeedback }}</p>
+          </div>
+
           <div class="settings__actions">
             <button type="button" class="send" :disabled="!hasNativeBridge" @click="saveSettings">Salvar</button>
             <button
@@ -1573,7 +2151,7 @@ onBeforeUnmount(() => {
           <div class="settings__field">
             <span class="settings__label">Pasta Markdown autorizada</span>
             <p class="settings__path">{{ activeProfileConfig.rootDir || 'Nenhuma pasta autorizada' }}</p>
-            <div class="settings__actions">
+          <div class="settings__actions">
               <button type="button" class="send" :disabled="!hasNativeBridge" @click="pickContextDirectory">
                 Escolher pasta…
               </button>
@@ -1809,6 +2387,7 @@ onBeforeUnmount(() => {
                 :disabled="!hasNativeBridge"
               />
             </template>
+
             <div class="settings__actions">
               <button
                 type="button"
@@ -2049,7 +2628,74 @@ onBeforeUnmount(() => {
               <button type="button" class="inline-btn" @click="pendingMemoryDraft = null">Cancelar</button>
             </div>
           </div>
+          <div v-if="pendingScreenshot" class="screenshot-preview" role="region" aria-label="Prévia da captura de tela">
+            <img :src="pendingScreenshot.dataUrl" alt="Prévia da captura de tela" class="screenshot-preview__img" />
+            <div class="screenshot-preview__info">
+              <span class="settings__label">Prévia em memória ({{ pendingScreenshot.width }}×{{ pendingScreenshot.height }})</span>
+              <span class="settings__hint">Não é salva em disco; enviada apenas ao modelo local.</span>
+              <button type="button" class="inline-btn" @click="pendingScreenshot = null">Descartar</button>
+            </div>
+          </div>
+          <div v-if="recordingMic || transcribingMic" class="voice-bar" role="status">
+            <span class="voice-bar__dot" aria-hidden="true"></span>
+            <span>{{ recordingMic ? 'Ouvindo (push-to-talk)… clique no microfone para transcrever' : 'Transcrevendo áudio localmente…' }}</span>
+            <button type="button" class="inline-btn" @click="cancelPushToTalk">Cancelar</button>
+          </div>
+          <div v-if="ttsSpeaking" class="voice-bar" role="status">
+            <span>Pingo falando…</span>
+            <button type="button" class="inline-btn" @click="stopTtsNow">Parar voz</button>
+          </div>
           <form class="composer" @submit.prevent="send(false)">
+            <button
+              v-if="hasNativeBridge && naturalState.tts.supported"
+              type="button"
+              class="composer-icon"
+              :class="{ 'composer-icon--voice-on': naturalState.tts.enabled && !muted }"
+              :aria-pressed="naturalState.tts.enabled"
+              :aria-label="naturalState.tts.enabled ? 'Desativar resposta por voz' : 'Ativar resposta por voz'"
+              :title="naturalState.tts.enabled ? 'Resposta por voz ativa (adapta prompt para fala)' : 'Ativar resposta por voz'"
+              @click="toggleChatVoiceReply"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <path v-if="naturalState.tts.enabled" d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                <path v-if="naturalState.tts.enabled" d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                <line v-if="!naturalState.tts.enabled" x1="23" y1="9" x2="17" y2="15" />
+                <line v-if="!naturalState.tts.enabled" x1="17" y1="9" x2="23" y2="15" />
+              </svg>
+            </button>
+            <button
+              v-if="hasNativeBridge"
+              type="button"
+              class="composer-icon"
+              :class="{ 'composer-icon--active': recordingMic }"
+              :disabled="busy || transcribingMic"
+              :aria-label="recordingMic ? 'Parar gravação e transcrever' : 'Falar (push-to-talk)'"
+              :title="recordingMic ? 'Clique para transcrever' : 'Ditar por voz (push-to-talk local)'"
+              @click="togglePushToTalk"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                <line x1="12" y1="19" x2="12" y2="23" />
+                <line x1="8" y1="23" x2="16" y2="23" />
+              </svg>
+            </button>
+            <button
+              v-if="hasNativeBridge"
+              type="button"
+              class="composer-icon"
+              :class="{ 'composer-icon--active': Boolean(pendingScreenshot) }"
+              :disabled="busy || capturingScreen"
+              aria-label="Capturar tela para análise"
+              title="Capturar tela sob demanda (com prévia antes de enviar)"
+              @click="captureScreenForChat"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                <circle cx="12" cy="13" r="4" />
+              </svg>
+            </button>
             <textarea
               v-if="chatMode"
               ref="composer"
@@ -2072,12 +2718,36 @@ onBeforeUnmount(() => {
               :disabled="busy"
             />
             <button v-if="busy" type="button" class="stop" @click="cancelGeneration">Parar</button>
-            <button v-else type="submit" class="send" :disabled="!draft.trim()">Enviar</button>
+            <button v-else type="submit" class="send" :disabled="!draft.trim() && !pendingScreenshot">Enviar</button>
           </form>
           <div v-if="error" class="error-box" role="alert">
             <p class="error">{{ error }}</p>
             <div class="error-box__actions">
               <button v-if="canRetry" type="button" class="inline-btn" @click="send(true)">Tentar novamente</button>
+              <button
+                v-if="hasNativeBridge && (errorCode === 'PERMISSION_DENIED' || errorCode === 'CAPTURE_EMPTY')"
+                type="button"
+                class="inline-btn inline-btn--primary"
+                @click="openMacOsPrivacy('screen')"
+              >
+                Abrir Ajustes de Gravação de Tela
+              </button>
+              <button
+                v-if="hasNativeBridge && errorCode === 'MIC_DENIED'"
+                type="button"
+                class="inline-btn inline-btn--primary"
+                @click="openMacOsPrivacy('microphone')"
+              >
+                Abrir Ajustes de Microfone
+              </button>
+              <button
+                v-if="hasNativeBridge && (errorCode === 'STT_MODEL_MISSING' || errorCode === 'STT_NOT_INSTALLED')"
+                type="button"
+                class="inline-btn inline-btn--primary"
+                @click="settingsTab = 'llm'; toggleSettings()"
+              >
+                Configurar ditado
+              </button>
               <button
                 v-if="hasNativeBridge && (errorCode === 'OLLAMA_UNAVAILABLE' || errorCode === 'MODEL_NOT_FOUND')"
                 type="button"
