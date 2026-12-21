@@ -1,0 +1,27 @@
+# Fase 04 — MCP local
+Status: planejada; depende da fase 03.
+
+## Objetivo
+Habilitar consultas locais seguras. Implementar primeiro MCPs simples e somente leitura.
+
+## Habilidades mínimas
+- filesystem: pesquisar nomes/conteúdos e ler arquivos de pastas autorizadas.
+- system: CPU, memória, disco, uptime, processos (somente métricas/leitura).
+- tasks: criar/listar/cancelar lembretes simples mediante validação e confirmação.
+- Clipboard e abrir aplicativo são opcionais nesta fase, mediante permissão explícita e sem execução arbitrária.
+
+## Tarefas
+- [ ] Cliente MCP STDIO via SDK oficial e catálogo pequeno de tools.
+- [ ] Loop limitado de chamadas com schema, seleção de ferramenta e limites de tempo/tamanho.
+- [ ] PermissionManager, confirmação e auditoria sem dados sensíveis.
+- [ ] Servidores locais de exemplo e testes determinísticos com mocks.
+- [ ] Lembrete básico persistente; notificação nativa sob permissão. Fuso explícito. Sem garantia quando app fechado; comunicar limitação.
+
+## Aceite
+- Pergunta de disco/memória recebe dados reais da ferramenta com unidade e timestamp.
+- Busca retorna caminhos válidos somente em diretórios permitidos (bloquear traversal/symlinks).
+- Desativar ferramenta impede chamada; tool call inválida não executa.
+- Lembrete confirmado mostra data/hora/fuso e aparece na lista; cancelar impede disparo.
+- Se o modelo errar uma tool call, core retorna erro seguro; não declara sucesso falso.
+
+Fora: shell genérico, alterações arbitrárias, servidor externo, execução em daemon.

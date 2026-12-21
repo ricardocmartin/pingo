@@ -1,0 +1,31 @@
+{
+  "name": "pingo-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Seu pequeno grande assistente desktop, local-first.",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "vite",
+    "start": "electron .",
+    "typecheck": "vue-tsc --noEmit",
+    "build": "npm run typecheck && vite build",
+    "test": "node --test tests/*.test.ts",
+    "check": "npm test && npm run build"
+  },
+  "dependencies": {
+    "vue": "3.5.48"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@vitejs/plugin-vue": "6.1.2",
+    "@tailwindcss/vite": "4.3.5",
+    "electron": "45.8.2",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3",
+    "vite": "8.4.5",
+    "vue-tsc": "3.4.4"
+  }
+}
