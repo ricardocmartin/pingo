@@ -14,11 +14,13 @@ const {
   validateMoveDelta,
 } = require('./window-state.cjs')
 const { createTrayIconBitmap } = require('./tray-icon.cjs')
+const { createChatService } = require('./llm/chat-service.cjs')
 
 const DEV_URL = 'http://127.0.0.1:5173'
 let mainWindow
 let tray
 let stateFilePath
+let chatService
 let visualState = { ...DEFAULT_VISUAL_STATE }
 let activeShortcut = ''
 let saveTimer
@@ -392,11 +394,65 @@ function registerIpcHandlers() {
     assertAuthorizedSender(event)
     resetWindowPosition()
   })
+
+  ipcMain.handle('pingo:chat-get-state', (event) => {
+    assertAuthorizedSender(event)
+    return chatService.getState()
+  })
+
+  ipcMain.handle('pingo:chat-update-config', (event, patch) => {
+    assertAuthorizedSender(event)
+    return chatService.updateConfig(patch)
+  })
+
+  ipcMain.handle('pingo:chat-check-health', (event) => {
+    assertAuthorizedSender(event)
+    return chatService.checkHealth()
+  })
+
+  ipcMain.handle('pingo:chat-send', (event, payload) => {
+    assertAuthorizedSender(event)
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, code: 'INVALID_INPUT', error: 'Parâmetro inválido para envio.' }
+    }
+    const result = chatService.sendMessage(payload, (chatEvent) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('pingo:chat-event', chatEvent)
+      }
+    })
+    if (!result.ok) {
+      return { ok: false, code: result.code, error: result.error }
+    }
+    return {
+      ok: true,
+      requestId: result.requestId,
+      userMessage: result.userMessage,
+      assistantMessageId: result.assistantMessageId,
+    }
+  })
+
+  ipcMain.handle('pingo:chat-cancel', (event, requestId) => {
+    assertAuthorizedSender(event)
+    if (requestId !== undefined && typeof requestId !== 'string') {
+      throw new Error('Identificador de requisição inválido')
+    }
+    return chatService.cancel(requestId)
+  })
+
+  ipcMain.handle('pingo:chat-clear-history', (event) => {
+    assertAuthorizedSender(event)
+    return chatService.clearHistory()
+  })
 }
 
 app.whenReady().then(() => {
-  stateFilePath = path.join(app.getPath('userData'), 'window-state.json')
+  const userDataDir = app.getPath('userData')
+  stateFilePath = path.join(userDataDir, 'window-state.json')
   visualState = loadVisualState(stateFilePath)
+  chatService = createChatService({
+    configFilePath: path.join(userDataDir, 'chat-config.json'),
+    historyFilePath: path.join(userDataDir, 'chat-history.json'),
+  })
 
   setupApplicationMenu()
   registerIpcHandlers()
@@ -418,6 +474,7 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+  if (chatService) chatService.cancel()
   persistStateNow()
 })
 

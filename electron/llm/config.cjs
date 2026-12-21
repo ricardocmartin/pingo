@@ -1,0 +1,281 @@
+const fs = require('node:fs')
+const path = require('node:path')
+
+const DEFAULT_ENDPOINT = 'http://127.0.0.1:11434'
+const DEFAULT_MODEL = 'gemma4:e4b-mlx'
+const DEFAULT_CONTEXT_TOKENS = 4096
+const MIN_CONTEXT_TOKENS = 2048
+const MAX_CONTEXT_TOKENS = 8192
+const DEFAULT_TIMEOUT_MS = 60000
+const MIN_TIMEOUT_MS = 5000
+const MAX_TIMEOUT_MS = 180000
+const MAX_HISTORY_MESSAGES = 100
+const MAX_MESSAGE_LENGTH = 4000
+
+const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+const MODEL_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/
+const VALID_RESPONSE_MODES = new Set(['fast', 'default', 'ultra'])
+
+const RESPONSE_MODE_PROFILES = Object.freeze({
+  fast: Object.freeze({
+    think: false,
+    temperature: 0.5,
+    maxTokens: 256,
+    contextCap: 4096,
+  }),
+  default: Object.freeze({
+    think: false,
+    temperature: 0.7,
+    maxTokens: null,
+    contextCap: 8192,
+  }),
+  ultra: Object.freeze({
+    think: true,
+    temperature: 0.8,
+    maxTokens: null,
+    contextCap: 8192,
+  }),
+})
+
+const PINGO_SYSTEM_PROMPT = [
+  'Você é o Pingo, um companheiro desktop local-first, simpático, discreto e objetivo.',
+  'Responda sempre em português do Brasil, de forma clara, natural e concisa.',
+  'Limites estritos desta fase:',
+  '- Você NÃO tem acesso à internet, clima em tempo real, cotações, notícias ou serviços externos.',
+  '- Você NÃO tem acesso a arquivos locais, calendário, e-mails, clipboard, tela ou terminal.',
+  '- Você NÃO consegue agendar lembretes, executar comandos nem alterar configurações do sistema.',
+  '- Nunca afirme ou simule que executou uma ação ou consultou dados ao vivo. Se o usuário pedir algo fora desses limites, explique com franqueza que essa habilidade ainda não está disponível.',
+].join('\n')
+
+const DEFAULT_CHAT_CONFIG = Object.freeze({
+  mode: 'ollama',
+  endpoint: DEFAULT_ENDPOINT,
+  model: DEFAULT_MODEL,
+  responseMode: 'default',
+  contextTokens: DEFAULT_CONTEXT_TOKENS,
+  persistHistory: false,
+  timeoutMs: DEFAULT_TIMEOUT_MS,
+})
+
+function normalizeLoopbackEndpoint(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 256) return null
+  let parsed
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+  if (parsed.username || parsed.password) return null
+  if (parsed.search || parsed.hash) return null
+  if (!ALLOWED_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return null
+  if (parsed.pathname && parsed.pathname !== '/') return null
+  return `${parsed.protocol}//${parsed.host}`
+}
+
+function isValidModelName(raw) {
+  if (typeof raw !== 'string') return false
+  return MODEL_NAME_PATTERN.test(raw.trim())
+}
+
+function clampInteger(value, min, max, fallback) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  const rounded = Math.round(value)
+  return Math.max(min, Math.min(max, rounded))
+}
+
+function sanitizeChatConfig(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_CHAT_CONFIG }
+  }
+  const mode = raw.mode === 'demo' || raw.mode === 'ollama' ? raw.mode : DEFAULT_CHAT_CONFIG.mode
+  const endpoint = normalizeLoopbackEndpoint(raw.endpoint) || DEFAULT_CHAT_CONFIG.endpoint
+  const model = isValidModelName(raw.model) ? raw.model.trim() : DEFAULT_CHAT_CONFIG.model
+  const responseMode = VALID_RESPONSE_MODES.has(raw.responseMode)
+    ? raw.responseMode
+    : DEFAULT_CHAT_CONFIG.responseMode
+  const contextTokens = clampInteger(
+    raw.contextTokens,
+    MIN_CONTEXT_TOKENS,
+    MAX_CONTEXT_TOKENS,
+    DEFAULT_CHAT_CONFIG.contextTokens,
+  )
+  const persistHistory =
+    typeof raw.persistHistory === 'boolean' ? raw.persistHistory : DEFAULT_CHAT_CONFIG.persistHistory
+  const timeoutMs = clampInteger(
+    raw.timeoutMs,
+    MIN_TIMEOUT_MS,
+    MAX_TIMEOUT_MS,
+    DEFAULT_CHAT_CONFIG.timeoutMs,
+  )
+  return {
+    mode,
+    endpoint,
+    model,
+    responseMode,
+    contextTokens,
+    persistHistory,
+    timeoutMs,
+  }
+}
+
+function validateChatConfigPatch(patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return { ok: false, error: 'Configuração inválida.' }
+  }
+  const cleanPatch = {}
+  if ('mode' in patch) {
+    if (patch.mode !== 'ollama' && patch.mode !== 'demo') {
+      return { ok: false, error: 'Modo inválido. Use "ollama" ou "demo".' }
+    }
+    cleanPatch.mode = patch.mode
+  }
+  if ('endpoint' in patch) {
+    const normalized = normalizeLoopbackEndpoint(patch.endpoint)
+    if (!normalized) {
+      return {
+        ok: false,
+        error: 'Endpoint inválido. Por segurança, apenas endereços locais (127.0.0.1 ou localhost) são aceitos.',
+      }
+    }
+    cleanPatch.endpoint = normalized
+  }
+  if ('model' in patch) {
+    if (!isValidModelName(patch.model)) {
+      return { ok: false, error: 'Nome de modelo inválido.' }
+    }
+    cleanPatch.model = patch.model.trim()
+  }
+  if ('responseMode' in patch) {
+    if (!VALID_RESPONSE_MODES.has(patch.responseMode)) {
+      return { ok: false, error: 'Perfil de resposta inválido. Use "fast", "default" ou "ultra".' }
+    }
+    cleanPatch.responseMode = patch.responseMode
+  }
+  if ('contextTokens' in patch) {
+    if (
+      typeof patch.contextTokens !== 'number' ||
+      !Number.isFinite(patch.contextTokens) ||
+      patch.contextTokens < MIN_CONTEXT_TOKENS ||
+      patch.contextTokens > MAX_CONTEXT_TOKENS
+    ) {
+      return {
+        ok: false,
+        error: `Janela de contexto deve ficar entre ${MIN_CONTEXT_TOKENS} e ${MAX_CONTEXT_TOKENS} tokens.`,
+      }
+    }
+    cleanPatch.contextTokens = Math.round(patch.contextTokens)
+  }
+  if ('persistHistory' in patch) {
+    if (typeof patch.persistHistory !== 'boolean') {
+      return { ok: false, error: 'Preferência de histórico inválida.' }
+    }
+    cleanPatch.persistHistory = patch.persistHistory
+  }
+  if ('timeoutMs' in patch) {
+    if (
+      typeof patch.timeoutMs !== 'number' ||
+      !Number.isFinite(patch.timeoutMs) ||
+      patch.timeoutMs < MIN_TIMEOUT_MS ||
+      patch.timeoutMs > MAX_TIMEOUT_MS
+    ) {
+      return {
+        ok: false,
+        error: `Timeout deve ficar entre ${MIN_TIMEOUT_MS} e ${MAX_TIMEOUT_MS} ms.`,
+      }
+    }
+    cleanPatch.timeoutMs = Math.round(patch.timeoutMs)
+  }
+  return { ok: true, patch: cleanPatch }
+}
+
+function sanitizeHistory(raw) {
+  if (!Array.isArray(raw)) return []
+  const valid = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    if (item.role !== 'user' && item.role !== 'assistant') continue
+    if (typeof item.text !== 'string') continue
+    const text = item.text.slice(0, MAX_MESSAGE_LENGTH * 4)
+    if (!text.trim()) continue
+    const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 64) : `msg-${valid.length + 1}`
+    const createdAt =
+      typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : Date.now()
+    valid.push({ id, role: item.role, text, createdAt })
+  }
+  return valid.slice(-MAX_HISTORY_MESSAGES)
+}
+
+function writeJsonAtomic(filePath, data) {
+  const dir = path.dirname(filePath)
+  fs.mkdirSync(dir, { recursive: true })
+  const tempPath = `${filePath}.tmp`
+  fs.writeFileSync(tempPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+  fs.renameSync(tempPath, filePath)
+}
+
+function loadChatConfig(filePath) {
+  try {
+    const content = fs.readFileSync(filePath, 'utf8')
+    return sanitizeChatConfig(JSON.parse(content))
+  } catch {
+    return { ...DEFAULT_CHAT_CONFIG }
+  }
+}
+
+function saveChatConfig(filePath, config) {
+  const clean = sanitizeChatConfig(config)
+  writeJsonAtomic(filePath, clean)
+  return clean
+}
+
+function loadChatHistory(filePath) {
+  try {
+    const content = fs.readFileSync(filePath, 'utf8')
+    return sanitizeHistory(JSON.parse(content))
+  } catch {
+    return []
+  }
+}
+
+function saveChatHistory(filePath, messages) {
+  const clean = sanitizeHistory(messages)
+  writeJsonAtomic(filePath, clean)
+  return clean
+}
+
+function deleteFileIfExists(filePath) {
+  try {
+    fs.unlinkSync(filePath)
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err
+  }
+}
+
+module.exports = {
+  DEFAULT_ENDPOINT,
+  DEFAULT_MODEL,
+  DEFAULT_CONTEXT_TOKENS,
+  MIN_CONTEXT_TOKENS,
+  MAX_CONTEXT_TOKENS,
+  DEFAULT_TIMEOUT_MS,
+  MIN_TIMEOUT_MS,
+  MAX_TIMEOUT_MS,
+  MAX_HISTORY_MESSAGES,
+  MAX_MESSAGE_LENGTH,
+  PINGO_SYSTEM_PROMPT,
+  RESPONSE_MODE_PROFILES,
+  DEFAULT_CHAT_CONFIG,
+  normalizeLoopbackEndpoint,
+  isValidModelName,
+  sanitizeChatConfig,
+  validateChatConfigPatch,
+  sanitizeHistory,
+  loadChatConfig,
+  saveChatConfig,
+  loadChatHistory,
+  saveChatHistory,
+  deleteFileIfExists,
+}

@@ -2,33 +2,71 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import Mascot from './components/Mascot.vue'
 import { mockReply } from './core/mock-reply'
-import type { PingoDesktopState } from './env'
+import type {
+  PingoChatConfig,
+  PingoChatEvent,
+  PingoChatHealth,
+  PingoChatMetrics,
+  PingoChatMode,
+  PingoDesktopState,
+} from './env'
 
-type Message = { id: number; role: 'assistant' | 'user'; text: string }
+type UiMessage = { id: string; role: 'assistant' | 'user'; text: string; greeting?: boolean }
 type Mood = 'idle' | 'thinking' | 'happy' | 'error'
 
 const DRAG_THRESHOLD_PX = 5
 
+const DEFAULT_CONFIG: PingoChatConfig = {
+  mode: 'demo',
+  endpoint: 'http://127.0.0.1:11434',
+  model: 'gemma4:e4b-mlx',
+  responseMode: 'default',
+  contextTokens: 4096,
+  persistHistory: false,
+  timeoutMs: 60000,
+}
+
+const GREETING_MESSAGE: UiMessage = {
+  id: 'greeting',
+  role: 'assistant',
+  text: 'Oi! Eu sou o Pingo. Como posso ajudar você hoje?',
+  greeting: true,
+}
+
+const hasNativeBridge = typeof window !== 'undefined' && Boolean(window.pingo?.chat)
+
 const expanded = ref(true)
 const muted = ref(false)
+const showSettings = ref(false)
 const draft = ref('')
 const mood = ref<Mood>('idle')
 const busy = ref(false)
 const error = ref('')
+const errorCode = ref('')
+const canRetry = ref(false)
 const announcement = ref('')
 const dragging = ref(false)
-const messages = ref<Message[]>([
-  { id: 0, role: 'assistant', text: 'Oi! Eu sou o Pingo. Ainda estou aprendendo. Quer conversar um pouco?' },
-])
+const messages = ref<UiMessage[]>([{ ...GREETING_MESSAGE }])
+
+const chatConfig = ref<PingoChatConfig>({ ...DEFAULT_CONFIG })
+const settingsDraft = ref<PingoChatConfig>({ ...DEFAULT_CONFIG })
+const settingsError = ref('')
+const settingsSaved = ref('')
+const health = ref<PingoChatHealth | null>(null)
+const checkingHealth = ref(false)
+const lastMetrics = ref<PingoChatMetrics | null>(null)
+const activeRequestId = ref<string | null>(null)
+const streamingMessageId = ref<string | null>(null)
 
 const history = ref<HTMLElement>()
 const composer = ref<HTMLInputElement>()
 const mascotButton = ref<HTMLButtonElement>()
 
-let sequence = 1
+let localSequence = 1
 let replyTimer: ReturnType<typeof setTimeout> | undefined
 let moodTimer: ReturnType<typeof setTimeout> | undefined
 let unsubscribeState: (() => void) | undefined
+let unsubscribeChat: (() => void) | undefined
 
 let activePointerId: number | null = null
 let startScreenX = 0
@@ -46,9 +84,59 @@ const mascotAriaLabel = computed(() => {
   return muted.value ? `${action} (modo silencioso ativo)` : action
 })
 
-const statusText = computed(() =>
-  muted.value ? 'Modo demonstração · local · silencioso' : 'Modo demonstração · local',
-)
+const statusKind = computed<'ok' | 'warn' | 'muted'>(() => {
+  if (muted.value) return 'muted'
+  if (chatConfig.value.mode === 'demo') return 'warn'
+  if (checkingHealth.value) return 'warn'
+  if (health.value && health.value.ok) return 'ok'
+  return 'warn'
+})
+
+const statusText = computed(() => {
+  const suffix = muted.value ? ' · silencioso' : ''
+  if (chatConfig.value.mode === 'demo') {
+    return `Modo demonstração · local${suffix}`
+  }
+  if (checkingHealth.value) {
+    return `Ollama local · verificando…${suffix}`
+  }
+  if (health.value && !health.value.ok) {
+    if (health.value.code === 'MODEL_NOT_FOUND') {
+      return `Modelo ausente · ${chatConfig.value.model}${suffix}`
+    }
+    return `Ollama indisponível${suffix}`
+  }
+  const profileSuffix = chatConfig.value.responseMode !== 'default' ? ` · ${chatConfig.value.responseMode}` : ''
+  return `Ollama local · ${chatConfig.value.model}${profileSuffix}${suffix}`
+})
+
+const responseModeHint = computed(() => {
+  if (settingsDraft.value.responseMode === 'fast') {
+    return 'Sem raciocínio interno, respostas mais curtas e menor latência.'
+  }
+  if (settingsDraft.value.responseMode === 'ultra') {
+    return 'Ativa raciocínio interno (think) quando suportado; mais profundo e mais lento.'
+  }
+  return 'Sem raciocínio interno; equilíbrio entre velocidade e qualidade.'
+})
+
+const footerText = computed(() => {
+  if (chatConfig.value.mode === 'demo') {
+    return 'Modo demonstração · nenhum dado é enviado à internet.'
+  }
+  return `LLM local (${chatConfig.value.endpoint}) · sem envio externo.`
+})
+
+const installedModels = computed(() => health.value?.models ?? [])
+
+const formattedMetrics = computed(() => {
+  const m = lastMetrics.value
+  if (!m) return ''
+  const parts = [`TTFT ${m.ttftMs} ms`, `total ${(m.totalMs / 1000).toFixed(2)} s`]
+  if (m.tokensPerSecond !== null) parts.push(`${m.tokensPerSecond} tok/s`)
+  parts.push(`${m.memoryMb} MB`)
+  return parts.join(' · ')
+})
 
 function announce(message: string) {
   announcement.value = ''
@@ -80,6 +168,115 @@ function scrollToEnd() {
   })
 }
 
+function syncSettingsDraft() {
+  settingsDraft.value = { ...chatConfig.value }
+  settingsError.value = ''
+  settingsSaved.value = ''
+}
+
+function toggleSettings() {
+  showSettings.value = !showSettings.value
+  if (showSettings.value) {
+    syncSettingsDraft()
+  } else {
+    void nextTick(() => {
+      composer.value?.focus()
+      scrollToEnd()
+    })
+  }
+}
+
+async function refreshHealth() {
+  if (!window.pingo?.chat) {
+    health.value = { ok: true, reachable: true, models: ['demo'], modelInstalled: true }
+    return
+  }
+  checkingHealth.value = true
+  try {
+    health.value = await window.pingo.chat.checkHealth()
+  } catch {
+    health.value = {
+      ok: false,
+      reachable: false,
+      models: [],
+      modelInstalled: false,
+      code: 'OLLAMA_UNAVAILABLE',
+      message: 'Não consegui verificar o estado do Ollama local.',
+    }
+  } finally {
+    checkingHealth.value = false
+  }
+}
+
+async function saveSettings() {
+  settingsError.value = ''
+  settingsSaved.value = ''
+  if (!window.pingo?.chat) {
+    settingsError.value = 'Configuração do Ollama disponível apenas no app desktop.'
+    return
+  }
+  try {
+    const res = await window.pingo.chat.updateConfig({
+      mode: settingsDraft.value.mode,
+      endpoint: settingsDraft.value.endpoint,
+      model: settingsDraft.value.model,
+      responseMode: settingsDraft.value.responseMode,
+      contextTokens: Number(settingsDraft.value.contextTokens),
+      persistHistory: settingsDraft.value.persistHistory,
+    })
+    if (!res.ok) {
+      settingsError.value = res.error || 'Não consegui salvar as configurações.'
+      return
+    }
+    chatConfig.value = res.config
+    settingsDraft.value = { ...res.config }
+    settingsSaved.value = 'Configurações salvas.'
+    error.value = ''
+    errorCode.value = ''
+    canRetry.value = false
+    if (mood.value === 'error') mood.value = 'idle'
+    announce('Configurações atualizadas.')
+    await refreshHealth()
+  } catch {
+    settingsError.value = 'Falha ao salvar as configurações.'
+  }
+}
+
+async function switchModeQuick(nextMode: PingoChatMode) {
+  if (!window.pingo?.chat) return
+  const res = await window.pingo.chat.updateConfig({ mode: nextMode })
+  if (res.ok) {
+    chatConfig.value = res.config
+    settingsDraft.value = { ...res.config }
+    error.value = ''
+    errorCode.value = ''
+    canRetry.value = false
+    mood.value = 'idle'
+    await refreshHealth()
+  }
+}
+
+async function clearConversation() {
+  error.value = ''
+  errorCode.value = ''
+  canRetry.value = false
+  busy.value = false
+  activeRequestId.value = null
+  streamingMessageId.value = null
+  if (replyTimer) {
+    clearTimeout(replyTimer)
+    replyTimer = undefined
+  }
+  if (window.pingo?.chat) {
+    await window.pingo.chat.clearHistory()
+  }
+  messages.value = [{ ...GREETING_MESSAGE }]
+  lastMetrics.value = null
+  mood.value = 'idle'
+  settingsSaved.value = 'Conversa limpa.'
+  announce('Histórico da conversa limpo.')
+}
+
 async function applyDesktopState(nextState: PingoDesktopState) {
   const wasExpanded = expanded.value
   const wasMuted = muted.value
@@ -88,7 +285,7 @@ async function applyDesktopState(nextState: PingoDesktopState) {
   if (wasExpanded !== nextState.expanded) {
     await nextTick()
     if (nextState.expanded) {
-      composer.value?.focus()
+      if (!showSettings.value) composer.value?.focus()
       scrollToEnd()
       announce('Conversa com Pingo aberta.')
     } else {
@@ -215,23 +412,147 @@ function onMascotClick() {
 function onKeyDown(event: KeyboardEvent) {
   if (event.key === 'Escape' && expanded.value) {
     event.preventDefault()
-    void setExpanded(false)
+    if (showSettings.value) {
+      toggleSettings()
+    } else {
+      void setExpanded(false)
+    }
   }
 }
 
-function send() {
+function handleChatEvent(event: PingoChatEvent) {
+  if (activeRequestId.value && event.requestId !== activeRequestId.value) return
+
+  if (event.type === 'delta') {
+    const existing = messages.value.find((m) => m.id === event.messageId)
+    if (existing) {
+      existing.text += event.content
+    } else {
+      messages.value.push({ id: event.messageId, role: 'assistant', text: event.content })
+    }
+    scrollToEnd()
+    return
+  }
+
+  if (event.type === 'done') {
+    busy.value = false
+    activeRequestId.value = null
+    streamingMessageId.value = null
+    lastMetrics.value = event.metrics
+    mood.value = 'happy'
+    canRetry.value = false
+    error.value = ''
+    errorCode.value = ''
+    scrollToEnd()
+    scheduleIdleMood()
+    return
+  }
+
+  if (event.type === 'error') {
+    busy.value = false
+    activeRequestId.value = null
+    streamingMessageId.value = null
+    const existing = messages.value.find((m) => m.id === event.messageId)
+    if (existing && !existing.text.trim()) {
+      messages.value = messages.value.filter((m) => m.id !== event.messageId)
+    }
+    if (event.code === 'ABORTED') {
+      mood.value = 'idle'
+      error.value = ''
+      errorCode.value = ''
+      canRetry.value = false
+      announce('Geração cancelada.')
+      return
+    }
+    error.value = event.message
+    errorCode.value = event.code
+    canRetry.value = true
+    mood.value = 'error'
+    if (event.code === 'OLLAMA_UNAVAILABLE' || event.code === 'MODEL_NOT_FOUND') {
+      void refreshHealth()
+    }
+  }
+}
+
+async function cancelGeneration() {
+  if (!busy.value) return
+  if (window.pingo?.chat && activeRequestId.value) {
+    try {
+      await window.pingo.chat.cancel(activeRequestId.value)
+    } catch {
+      busy.value = false
+      activeRequestId.value = null
+      streamingMessageId.value = null
+      mood.value = 'idle'
+    }
+    return
+  }
+  if (replyTimer) {
+    clearTimeout(replyTimer)
+    replyTimer = undefined
+  }
+  busy.value = false
+  mood.value = 'idle'
+  announce('Geração cancelada.')
+}
+
+async function send(retry = false) {
+  if (busy.value) return
   const text = draft.value.trim()
-  if (!text || busy.value) return
+  if (!retry && !text) return
+
   error.value = ''
+  errorCode.value = ''
+  canRetry.value = false
   clearMoodTimer()
-  messages.value.push({ id: sequence++, role: 'user', text })
-  draft.value = ''
+
+  if (window.pingo?.chat) {
+    busy.value = true
+    mood.value = 'thinking'
+    if (!retry) draft.value = ''
+    try {
+      const result = await window.pingo.chat.send(retry ? { retry: true } : { text })
+      if (!result.ok || !result.requestId || !result.assistantMessageId) {
+        busy.value = false
+        mood.value = 'error'
+        error.value = result.error || 'Não consegui enviar sua mensagem.'
+        return
+      }
+      if (!retry && result.userMessage) {
+        messages.value.push({
+          id: result.userMessage.id,
+          role: 'user',
+          text: result.userMessage.text,
+        })
+      }
+      activeRequestId.value = result.requestId
+      streamingMessageId.value = result.assistantMessageId
+      scrollToEnd()
+    } catch {
+      busy.value = false
+      mood.value = 'error'
+      error.value = 'Falha ao comunicar com o processo principal.'
+      canRetry.value = true
+    }
+    return
+  }
+
+  // Fallback offline no preview web (sem Electron)
+  if (!retry) {
+    messages.value.push({ id: `local-${localSequence++}`, role: 'user', text })
+    draft.value = ''
+  }
+  const lastUser = [...messages.value].reverse().find((m) => m.role === 'user')
   busy.value = true
   mood.value = 'thinking'
   scrollToEnd()
   replyTimer = setTimeout(() => {
     replyTimer = undefined
-    messages.value.push({ id: sequence++, role: 'assistant', text: mockReply(text) })
+    messages.value.push({
+      id: `local-${localSequence++}`,
+      role: 'assistant',
+      text: mockReply(lastUser?.text ?? ''),
+    })
     busy.value = false
     mood.value = 'happy'
     scrollToEnd()
@@ -245,12 +566,29 @@ onMounted(async () => {
     unsubscribeState = window.pingo.onStateChange((state) => {
       void applyDesktopState(state)
     })
+    if (window.pingo.chat) {
+      unsubscribeChat = window.pingo.chat.onEvent(handleChatEvent)
+    }
     try {
       const initial = await window.pingo.getState()
       expanded.value = initial.expanded
       muted.value = initial.muted
     } catch {
       // Preserva estado padrão local caso o estado inicial falhe
+    }
+    if (window.pingo.chat) {
+      try {
+        const chatState = await window.pingo.chat.getState()
+        chatConfig.value = chatState.config
+        settingsDraft.value = { ...chatState.config }
+        lastMetrics.value = chatState.lastMetrics
+        if (chatState.history.length > 0) {
+          messages.value = chatState.history.map((m) => ({ id: m.id, role: m.role, text: m.text }))
+        }
+        await refreshHealth()
+      } catch {
+        // Mantém fallback local
+      }
     }
   }
   if (expanded.value) {
@@ -263,6 +601,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyDown)
   if (unsubscribeState) unsubscribeState()
+  if (unsubscribeChat) unsubscribeChat()
   if (replyTimer) clearTimeout(replyTimer)
   clearMoodTimer()
   if (dragFrameId !== undefined) cancelAnimationFrame(dragFrameId)
@@ -277,7 +616,21 @@ onBeforeUnmount(() => {
         <div class="brand"><span class="brand__dot" aria-hidden="true"></span><strong>pingo.</strong></div>
         <div class="panel__actions no-drag">
           <button
-            class="icon-button icon-button--mute"
+            class="icon-button icon-button--small"
+            :class="{ 'icon-button--active': showSettings }"
+            type="button"
+            :aria-pressed="showSettings"
+            :aria-label="showSettings ? 'Voltar para conversa' : 'Configurações de IA'"
+            :title="showSettings ? 'Voltar para conversa' : 'Configurações de IA'"
+            @click="toggleSettings"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+          <button
+            class="icon-button icon-button--small"
             :class="{ 'icon-button--active': muted }"
             type="button"
             :aria-pressed="muted"
@@ -285,11 +638,11 @@ onBeforeUnmount(() => {
             :title="muted ? 'Modo silencioso ativo' : 'Ativar modo silencioso'"
             @click="toggleMuted"
           >
-            <svg v-if="!muted" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg v-if="!muted" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
               <path d="M13.73 21a2 2 0 0 1-3.46 0" />
             </svg>
-            <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg v-else viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M13.73 21a2 2 0 0 1-3.46 0" />
               <path d="M18.63 13A17.89 17.89 0 0 1 18 8" />
               <path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14" />
@@ -308,30 +661,189 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </header>
-      <div class="status" :class="{ 'status--muted': muted }">
+      <div class="status" :class="`status--${statusKind}`">
         <span aria-hidden="true"></span>
         {{ statusText }}
       </div>
-      <div ref="history" class="history" role="log" aria-live="polite" aria-label="Mensagens">
-        <div v-for="message in messages" :key="message.id" class="message" :class="'message--' + message.role">
-          <span class="message__author">{{ message.role === 'assistant' ? 'Pingo' : 'Você' }}</span>
-          <p>{{ message.text }}</p>
+
+      <section v-if="showSettings" class="settings" aria-label="Configurações de IA local">
+        <div class="settings__field">
+          <span class="settings__label">Modo</span>
+          <div class="segmented" role="group" aria-label="Modo de resposta">
+            <button
+              type="button"
+              class="segmented__btn"
+              :class="{ 'segmented__btn--active': settingsDraft.mode === 'ollama' }"
+              :disabled="!hasNativeBridge"
+              @click="settingsDraft.mode = 'ollama'"
+            >
+              Ollama local
+            </button>
+            <button
+              type="button"
+              class="segmented__btn"
+              :class="{ 'segmented__btn--active': settingsDraft.mode === 'demo' }"
+              @click="settingsDraft.mode = 'demo'"
+            >
+              Demonstração
+            </button>
+          </div>
         </div>
-        <p v-if="busy" class="thinking" role="status">Pensando…</p>
-      </div>
-      <form class="composer" @submit.prevent="send">
-        <input
-          ref="composer"
-          v-model="draft"
-          maxlength="2000"
-          placeholder="Fale com o Pingo…"
-          aria-label="Sua mensagem"
-          autocomplete="off"
-        />
-        <button type="submit" class="send" :disabled="!draft.trim() || busy">Enviar</button>
-      </form>
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <footer class="panel__footer">Nenhum dado é enviado à internet.</footer>
+
+        <template v-if="settingsDraft.mode === 'ollama'">
+          <div class="settings__field">
+            <span class="settings__label">Perfil de resposta</span>
+            <div class="segmented segmented--three" role="group" aria-label="Perfil de resposta">
+              <button
+                type="button"
+                class="segmented__btn"
+                :class="{ 'segmented__btn--active': settingsDraft.responseMode === 'fast' }"
+                :disabled="!hasNativeBridge"
+                @click="settingsDraft.responseMode = 'fast'"
+              >
+                Fast
+              </button>
+              <button
+                type="button"
+                class="segmented__btn"
+                :class="{ 'segmented__btn--active': settingsDraft.responseMode === 'default' }"
+                :disabled="!hasNativeBridge"
+                @click="settingsDraft.responseMode = 'default'"
+              >
+                Default
+              </button>
+              <button
+                type="button"
+                class="segmented__btn"
+                :class="{ 'segmented__btn--active': settingsDraft.responseMode === 'ultra' }"
+                :disabled="!hasNativeBridge"
+                @click="settingsDraft.responseMode = 'ultra'"
+              >
+                Ultra
+              </button>
+            </div>
+            <span class="settings__hint">{{ responseModeHint }}</span>
+          </div>
+
+          <label class="settings__field">
+            <span class="settings__label">Modelo</span>
+            <input
+              v-model="settingsDraft.model"
+              class="settings__input"
+              placeholder="gemma4:e4b-mlx"
+              autocomplete="off"
+              :disabled="!hasNativeBridge"
+            />
+          </label>
+
+          <label v-if="installedModels.length > 0" class="settings__field">
+            <span class="settings__label">Modelos instalados no Ollama</span>
+            <select
+              class="settings__input"
+              :value="installedModels.includes(settingsDraft.model) ? settingsDraft.model : ''"
+              @change="settingsDraft.model = ($event.target as HTMLSelectElement).value || settingsDraft.model"
+            >
+              <option value="">Selecionar modelo detectado…</option>
+              <option v-for="m in installedModels" :key="m" :value="m">{{ m }}</option>
+            </select>
+          </label>
+
+          <label class="settings__field">
+            <span class="settings__label">Endpoint local (loopback)</span>
+            <input
+              v-model="settingsDraft.endpoint"
+              class="settings__input"
+              placeholder="http://127.0.0.1:11434"
+              autocomplete="off"
+              :disabled="!hasNativeBridge"
+            />
+          </label>
+
+          <label class="settings__field">
+            <span class="settings__label">Janela de contexto</span>
+            <select v-model.number="settingsDraft.contextTokens" class="settings__input" :disabled="!hasNativeBridge">
+              <option :value="4096">4096 tokens (padrão)</option>
+              <option :value="6144">6144 tokens</option>
+              <option :value="8192">8192 tokens</option>
+            </select>
+          </label>
+        </template>
+
+        <label class="settings__checkbox">
+          <input v-model="settingsDraft.persistHistory" type="checkbox" :disabled="!hasNativeBridge" />
+          <span>Salvar histórico localmente neste Mac</span>
+        </label>
+
+        <div class="settings__actions">
+          <button type="button" class="send" :disabled="!hasNativeBridge" @click="saveSettings">Salvar</button>
+          <button
+            v-if="settingsDraft.mode === 'ollama'"
+            type="button"
+            class="secondary-btn"
+            :disabled="!hasNativeBridge || checkingHealth"
+            @click="refreshHealth"
+          >
+            {{ checkingHealth ? 'Testando…' : 'Testar conexão' }}
+          </button>
+          <button type="button" class="secondary-btn" @click="clearConversation">Limpar conversa</button>
+        </div>
+
+        <p v-if="settingsError" class="settings__feedback settings__feedback--error" role="alert">{{ settingsError }}</p>
+        <p v-else-if="settingsSaved" class="settings__feedback settings__feedback--ok" role="status">{{ settingsSaved }}</p>
+        <p v-if="health && !health.ok && chatConfig.mode === 'ollama'" class="settings__feedback settings__feedback--error">
+          {{ health.message }}
+        </p>
+        <p v-if="formattedMetrics" class="settings__metrics">Última resposta: {{ formattedMetrics }}</p>
+      </section>
+
+      <template v-else>
+        <div ref="history" class="history" role="log" aria-live="polite" aria-label="Mensagens">
+          <div v-for="message in messages" :key="message.id" class="message" :class="'message--' + message.role">
+            <span class="message__author">{{ message.role === 'assistant' ? 'Pingo' : 'Você' }}</span>
+            <p>{{ message.text }}</p>
+          </div>
+          <p v-if="busy && !messages.some((m) => m.id === streamingMessageId)" class="thinking" role="status">
+            Pensando…
+          </p>
+        </div>
+        <form class="composer" @submit.prevent="send(false)">
+          <input
+            ref="composer"
+            v-model="draft"
+            maxlength="4000"
+            placeholder="Fale com o Pingo…"
+            aria-label="Sua mensagem"
+            autocomplete="off"
+            :disabled="busy"
+          />
+          <button v-if="busy" type="button" class="stop" @click="cancelGeneration">Parar</button>
+          <button v-else type="submit" class="send" :disabled="!draft.trim()">Enviar</button>
+        </form>
+        <div v-if="error" class="error-box" role="alert">
+          <p class="error">{{ error }}</p>
+          <div class="error-box__actions">
+            <button v-if="canRetry" type="button" class="inline-btn" @click="send(true)">Tentar novamente</button>
+            <button
+              v-if="hasNativeBridge && (errorCode === 'OLLAMA_UNAVAILABLE' || errorCode === 'MODEL_NOT_FOUND')"
+              type="button"
+              class="inline-btn"
+              @click="toggleSettings"
+            >
+              Configurar
+            </button>
+            <button
+              v-if="hasNativeBridge && (errorCode === 'OLLAMA_UNAVAILABLE' || errorCode === 'MODEL_NOT_FOUND')"
+              type="button"
+              class="inline-btn"
+              @click="switchModeQuick('demo')"
+            >
+              Usar modo demo
+            </button>
+          </div>
+        </div>
+      </template>
+
+      <footer class="panel__footer">{{ footerText }}</footer>
     </section>
     <button
       ref="mascotButton"

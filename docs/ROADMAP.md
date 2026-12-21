@@ -3,7 +3,7 @@
 | Fase | Estado | Resultado |
 |---|---|---|
 | 01 Desktop | Implementada; aguardando smoke test manual no macOS | Personagem e chat estático completos |
-| 02 LLM | Planejada | Conversação local e streaming |
+| 02 LLM | Concluída (v0.0.2) | Conversação local e streaming |
 | 03 Contexto | Planejada | RAG Markdown e memória autorizada |
 | 04 MCP local | Planejada | Ferramentas somente leitura e lembrete básico |
 | 05 MCP externo | Planejada | Consultas online com proveniência |
