@@ -10,6 +10,7 @@ const {
   deleteFileIfExists,
   loadChatConfig,
   loadChatHistory,
+  sanitizeChatConfig,
   sanitizeHistory,
   saveChatConfig,
   validateChatConfigPatch,
@@ -138,6 +139,7 @@ function createChatService(options = {}) {
     }
     return createOllamaProvider({
       endpoint: currentConfig.endpoint,
+      allowLanEndpoint: currentConfig.allowLanEndpoint,
       model: currentConfig.model,
       responseMode: currentConfig.responseMode,
       contextTokens: currentConfig.contextTokens,
@@ -187,12 +189,12 @@ function createChatService(options = {}) {
   }
 
   function updateConfig(patch) {
-    const validated = validateChatConfigPatch(patch)
+    const validated = validateChatConfigPatch(patch, config)
     if (!validated.ok) {
       return { ok: false, error: validated.error, config: { ...config } }
     }
     const prevPersist = config.persistHistory
-    const nextConfig = { ...config, ...validated.patch }
+    const nextConfig = sanitizeChatConfig({ ...config, ...validated.patch })
     config = configFilePath ? saveChatConfig(configFilePath, nextConfig) : nextConfig
 
     if (historyFilePath) {

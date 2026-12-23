@@ -20,6 +20,10 @@ test('cleanTextForSpeech e extractSpeakableSentences limpam Markdown e fatiament
   assert.match(cleaned, /negrito/)
   assert.match(cleaned, /bloco de código/)
 
+  // Remove emojis, ícones BMP (✨, ✅, ❤️, ☀️, ⚠️, ➡️) e emoticons ASCII (:), :-D, <3) sem quebrar PT-BR
+  const noEmojis = cleanTextForSpeech('Olá! ✨ Tudo bem? 🚀 ✅ ❤️ ☀️ ⚠️ ➡️ :) :-D <3 Vamos 100%!')
+  assert.equal(noEmojis, 'Olá! Tudo bem? Vamos 100%!')
+
   const step1 = extractSpeakableSentences('Primeira frase pronta. Segunda frase ainda')
   assert.deepEqual(step1.sentences, ['Primeira frase pronta.'])
   assert.equal(step1.remainder.trim(), 'Segunda frase ainda')

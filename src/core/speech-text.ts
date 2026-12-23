@@ -19,7 +19,13 @@ export function cleanTextForSpeech(raw: string): string {
     .replace(/\*\*([^*\n]+)\*\*/g, '$1')
     .replace(/\*([^*\n]+)\*/g, '$1')
     .replace(/__([^_\n]+)__/g, '$1')
-    // Normaliza espaços
+    // Remove emojis, ícones Unicode (BMP + suplementar), bandeiras, ZWJ e variation selectors
+    .replace(/\p{Extended_Pictographic}/gu, ' ')
+    .replace(/[\u{1F1E6}-\u{1F1FF}\u2600-\u27BF\u2300-\u23FF\u2B00-\u2BFF\u2190-\u21FF\uFE0E\uFE0F\u200D\u20E3]/gu, ' ')
+    // Remove emoticons ASCII isolados (ex.: :), :-D, ;), <3, :/)
+    .replace(/(^|\s)(?:[:;=][-']?[)D(\]/\\OpP]|<3)(?=\s|$|[,.!?])/g, '$1')
+    // Normaliza espaços e pontuação sobrando após remoção
+    .replace(/\s+([,.!?])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
 

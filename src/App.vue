@@ -59,6 +59,7 @@ const DEFAULT_VOICE_PROMPT = [
 const DEFAULT_CONFIG: PingoChatConfig = {
   mode: 'demo',
   endpoint: 'http://127.0.0.1:11434',
+  allowLanEndpoint: false,
   model: 'gemma4:e4b-mlx',
   responseMode: 'default',
   contextTokens: 4096,
@@ -1101,6 +1102,7 @@ async function saveSettings() {
     const res = await window.pingo.chat.updateConfig({
       mode: settingsDraft.value.mode,
       endpoint: settingsDraft.value.endpoint,
+      allowLanEndpoint: settingsDraft.value.allowLanEndpoint,
       model: settingsDraft.value.model,
       responseMode: settingsDraft.value.responseMode,
       contextTokens: Number(settingsDraft.value.contextTokens),
@@ -1840,14 +1842,23 @@ onBeforeUnmount(() => {
             </label>
 
             <label class="settings__field">
-              <span class="settings__label">Endpoint local (loopback)</span>
+              <span class="settings__label">
+                {{ settingsDraft.allowLanEndpoint ? 'Endpoint Ollama (loopback ou LAN privada)' : 'Endpoint local (loopback)' }}
+              </span>
               <input
                 v-model="settingsDraft.endpoint"
                 class="settings__input"
-                placeholder="http://127.0.0.1:11434"
+                :placeholder="settingsDraft.allowLanEndpoint ? 'http://192.168.x.x:11434' : 'http://127.0.0.1:11434'"
                 autocomplete="off"
                 :disabled="!hasNativeBridge"
               />
+              <label class="settings__checkbox">
+                <input v-model="settingsDraft.allowLanEndpoint" type="checkbox" :disabled="!hasNativeBridge" />
+                <span>Permitir Ollama em rede local (LAN privada: 192.168.x, 10.x, 172.16–31.x, *.local)</span>
+              </label>
+              <span v-if="settingsDraft.allowLanEndpoint" class="settings__hint">
+                Atenção: seus prompts e contexto trafegam pela sua rede local até o IP configurado. IPs públicos continuam bloqueados.
+              </span>
             </label>
 
             <label class="settings__field">

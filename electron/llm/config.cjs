@@ -76,6 +76,7 @@ const PINGO_SYSTEM_PROMPT = `${DEFAULT_AGENT_PROMPT}\n${PINGO_CORE_GUARDRAILS}`
 const DEFAULT_CHAT_CONFIG = Object.freeze({
   mode: 'ollama',
   endpoint: DEFAULT_ENDPOINT,
+  allowLanEndpoint: false,
   model: DEFAULT_MODEL,
   responseMode: 'default',
   contextTokens: DEFAULT_CONTEXT_TOKENS,
@@ -90,7 +91,23 @@ const DEFAULT_CHAT_CONFIG = Object.freeze({
   thinkMode: 'auto',
 })
 
-function normalizeLoopbackEndpoint(raw) {
+function isPrivateLanHost(hostname) {
+  const host = String(hostname || '').toLowerCase()
+  if (ALLOWED_LOOPBACK_HOSTS.has(host)) return true
+  if (/^[a-z0-9-]+\.local$/.test(host)) return true
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (!ipv4Match) return false
+  const octets = ipv4Match.slice(1).map((n) => Number(n))
+  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  const [a, b] = octets
+  // RFC 1918 private ranges: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+  if (a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  return false
+}
+
+function normalizeOllamaEndpoint(raw, allowLan = false) {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
   if (!trimmed || trimmed.length > 256) return null
@@ -103,9 +120,15 @@ function normalizeLoopbackEndpoint(raw) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
   if (parsed.username || parsed.password) return null
   if (parsed.search || parsed.hash) return null
-  if (!ALLOWED_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return null
+  const host = parsed.hostname.toLowerCase()
+  const hostAllowed = allowLan ? isPrivateLanHost(host) : ALLOWED_LOOPBACK_HOSTS.has(host)
+  if (!hostAllowed) return null
   if (parsed.pathname && parsed.pathname !== '/') return null
   return `${parsed.protocol}//${parsed.host}`
+}
+
+function normalizeLoopbackEndpoint(raw) {
+  return normalizeOllamaEndpoint(raw, false)
 }
 
 function isValidModelName(raw) {
@@ -124,7 +147,8 @@ function sanitizeChatConfig(raw) {
     return { ...DEFAULT_CHAT_CONFIG }
   }
   const mode = raw.mode === 'demo' || raw.mode === 'ollama' ? raw.mode : DEFAULT_CHAT_CONFIG.mode
-  const endpoint = normalizeLoopbackEndpoint(raw.endpoint) || DEFAULT_CHAT_CONFIG.endpoint
+  const allowLanEndpoint = typeof raw.allowLanEndpoint === 'boolean' ? raw.allowLanEndpoint : false
+  const endpoint = normalizeOllamaEndpoint(raw.endpoint, allowLanEndpoint) || DEFAULT_CHAT_CONFIG.endpoint
   const model = isValidModelName(raw.model) ? raw.model.trim() : DEFAULT_CHAT_CONFIG.model
   const responseMode = VALID_RESPONSE_MODES.has(raw.responseMode)
     ? raw.responseMode
@@ -171,6 +195,7 @@ function sanitizeChatConfig(raw) {
   return {
     mode,
     endpoint,
+    allowLanEndpoint,
     model,
     responseMode,
     contextTokens,
@@ -186,11 +211,22 @@ function sanitizeChatConfig(raw) {
   }
 }
 
-function validateChatConfigPatch(patch) {
+function validateChatConfigPatch(patch, currentConfig = null) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     return { ok: false, error: 'Configuração inválida.' }
   }
   const cleanPatch = {}
+  if ('allowLanEndpoint' in patch) {
+    if (typeof patch.allowLanEndpoint !== 'boolean') {
+      return { ok: false, error: 'Preferência de rede local inválida.' }
+    }
+    cleanPatch.allowLanEndpoint = patch.allowLanEndpoint
+  }
+  const effectiveAllowLan =
+    'allowLanEndpoint' in cleanPatch
+      ? cleanPatch.allowLanEndpoint
+      : Boolean(currentConfig && currentConfig.allowLanEndpoint)
+
   if ('mode' in patch) {
     if (patch.mode !== 'ollama' && patch.mode !== 'demo') {
       return { ok: false, error: 'Modo inválido. Use "ollama" ou "demo".' }
@@ -198,11 +234,13 @@ function validateChatConfigPatch(patch) {
     cleanPatch.mode = patch.mode
   }
   if ('endpoint' in patch) {
-    const normalized = normalizeLoopbackEndpoint(patch.endpoint)
+    const normalized = normalizeOllamaEndpoint(patch.endpoint, effectiveAllowLan)
     if (!normalized) {
       return {
         ok: false,
-        error: 'Endpoint inválido. Por segurança, apenas endereços locais (127.0.0.1 ou localhost) são aceitos.',
+        error: effectiveAllowLan
+          ? 'Endpoint inválido. Permitidos apenas loopback (127.0.0.1/localhost) ou IP privado da LAN (10.x, 172.16-31.x, 192.168.x, *.local).'
+          : 'Endpoint inválido. Por segurança, apenas endereços locais (127.0.0.1 ou localhost) são aceitos. Ative "Permitir Ollama em rede local" para IPs privados.',
       }
     }
     cleanPatch.endpoint = normalized
@@ -424,6 +462,8 @@ module.exports = {
   PINGO_SYSTEM_PROMPT,
   RESPONSE_MODE_PROFILES,
   DEFAULT_CHAT_CONFIG,
+  isPrivateLanHost,
+  normalizeOllamaEndpoint,
   normalizeLoopbackEndpoint,
   isValidModelName,
   sanitizeChatConfig,

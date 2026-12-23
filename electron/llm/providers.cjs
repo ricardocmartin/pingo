@@ -3,7 +3,7 @@ const {
   DEFAULT_CONTEXT_TOKENS,
   DEFAULT_TIMEOUT_MS,
   RESPONSE_MODE_PROFILES,
-  normalizeLoopbackEndpoint,
+  normalizeOllamaEndpoint,
 } = require('./config.cjs')
 
 const HEALTH_TIMEOUT_MS = 4000
@@ -76,7 +76,8 @@ function createCombinedSignal(externalSignal, timeoutMs) {
 }
 
 function createOllamaProvider(options = {}) {
-  const endpoint = normalizeLoopbackEndpoint(options.endpoint)
+  const allowLanEndpoint = Boolean(options.allowLanEndpoint)
+  const endpoint = normalizeOllamaEndpoint(options.endpoint, allowLanEndpoint)
   const model = typeof options.model === 'string' ? options.model.trim() : ''
   const responseMode =
     options.responseMode && RESPONSE_MODE_PROFILES[options.responseMode]

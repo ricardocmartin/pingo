@@ -16,8 +16,15 @@ def normalize_for_kokoro(text: str) -> str:
     # Reticências e travessões viram pausas suaves de vírgula (melhor prosódia no espeak-ng PT-BR)
     cleaned = re.sub(r"(\.{2,}|…)", ", ", text)
     cleaned = re.sub(r"\s*[—–]\s*", ", ", cleaned)
-    # Remove emojis e símbolos soltos que confundem o fonemizador
-    cleaned = re.sub(r"[\U00010000-\U0010ffff]", "", cleaned)
+    # Remove emojis, ícones Unicode (BMP + suplementar), bandeiras, ZWJ e variation selectors
+    cleaned = re.sub(
+        r"[\U00010000-\U0010ffff\u2600-\u27BF\u2300-\u23FF\u2B00-\u2BFF\u2190-\u21FF\uFE0E\uFE0F\u200D\u20E3]",
+        " ",
+        cleaned,
+    )
+    # Remove emoticons ASCII isolados (ex.: :), :-D, ;), <3)
+    cleaned = re.sub(r"(^|\s)(?:[:;=][-']?[)D(\]/\\OpP]|<3)(?=\s|$|[,.!?])", r"\1", cleaned)
+    cleaned = re.sub(r"\s+([,.!?])", r"\1", cleaned)
     cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned

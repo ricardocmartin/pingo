@@ -20,6 +20,7 @@ export type PingoThinkMode = 'auto' | 'on' | 'off'
 export interface PingoChatConfig {
   mode: PingoChatMode
   endpoint: string
+  allowLanEndpoint: boolean
   model: string
   responseMode: PingoResponseMode
   contextTokens: number

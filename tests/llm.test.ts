@@ -12,6 +12,7 @@ const {
   DEFAULT_MODEL,
   PINGO_SYSTEM_PROMPT,
   normalizeLoopbackEndpoint,
+  normalizeOllamaEndpoint,
   validateChatConfigPatch,
   saveChatConfig,
   loadChatConfig,
@@ -48,6 +49,22 @@ test('normalizeLoopbackEndpoint aceita apenas loopback e rejeita endereços exte
   assert.equal(normalizeLoopbackEndpoint('http://192.168.1.50:11434'), null)
   assert.equal(normalizeLoopbackEndpoint('http://user:pass@127.0.0.1:11434'), null)
   assert.equal(normalizeLoopbackEndpoint('http://127.0.0.1:11434/api/chat'), null)
+
+  // Opt-in LAN privada aceita apenas RFC 1918 e *.local, bloqueando internet pública
+  assert.equal(normalizeOllamaEndpoint('http://192.168.68.110:11434/', true), 'http://192.168.68.110:11434')
+  assert.equal(normalizeOllamaEndpoint('http://10.0.0.5:11434', true), 'http://10.0.0.5:11434')
+  assert.equal(normalizeOllamaEndpoint('http://172.16.0.10:11434', true), 'http://172.16.0.10:11434')
+  assert.equal(normalizeOllamaEndpoint('http://pc-casa.local:11434', true), 'http://pc-casa.local:11434')
+  assert.equal(normalizeOllamaEndpoint('http://8.8.8.8:11434', true), null)
+  assert.equal(normalizeOllamaEndpoint('https://api.openai.com', true), null)
+  assert.equal(normalizeOllamaEndpoint('http://172.32.0.1:11434', true), null)
+
+  // validateChatConfigPatch exige opt-in para aceitar LAN privada
+  assert.equal(validateChatConfigPatch({ endpoint: 'http://192.168.68.110:11434' }).ok, false)
+  assert.equal(
+    validateChatConfigPatch({ allowLanEndpoint: true, endpoint: 'http://192.168.68.110:11434' }).ok,
+    true,
+  )
 })
 
 test('validateChatConfigPatch rejeita entradas inválidas e aplica valores válidos', () => {

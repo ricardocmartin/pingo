@@ -5,7 +5,7 @@ Este repositório é público. Não inclua informações reais de perfil, empres
 ## Limites técnicos
 - Renderer: Node integration desligado, context isolation e sandbox ativados. Preload com API mínima. Conteúdo externo não deve ser carregado em BrowserWindow privilegiada.
 - Main valida sender, frame e parâmetros IPC. Negue navegações e novas janelas não autorizadas. Antes de adicionar rede, revise CSP por ambiente.
-- Modelo roda local por padrão. Não permitir que uma prompt mude endpoint, permissões ou política.
+- Modelo roda local (loopback `127.0.0.1`/`localhost`) por padrão. Endpoints Ollama em rede local privada (RFC 1918: `10.x`, `172.16–31.x`, `192.168.x`, `*.local`) exigem opt-in explícito do usuário nas configurações; IPs/domínios públicos continuam bloqueados. Não permitir que uma prompt mude endpoint, permissões ou política.
 - Use allowlist de pastas, canonicalização de caminhos e proteção contra symlinks/../ ao ler arquivos.
 - Clipboard, screenshot, câmera, microfone, rede e execução de programas exigem ação/permissão explícita; não habilite vigilância permanente.
 - Segredos no keychain/credential store apropriado; nunca em logs, prompts, JSON versionado ou resultado de ferramenta.
